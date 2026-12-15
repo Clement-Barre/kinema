@@ -1,0 +1,25 @@
+name: Nettoyage des branches
+
+# Supprime les branches claude/* déjà fusionnées dans main (par exemple poussées
+# sans passer par une PR). Les PR fusionnées sont déjà nettoyées par GitHub.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Supprimer les branches claude/* fusionnées
+        run: |
+          git branch -r --merged origin/main | sed 's| *origin/||' | grep '^claude/' | while read -r b; do
+            echo "Suppression de $b"
+            git push origin --delete "$b"
+          done || true
