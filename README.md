@@ -55,7 +55,7 @@ Au survol d'une miniature :
 
 ## Mises à jour
 
-Kinema cherche une nouvelle version au démarrage, puis une fois par jour. Quand il en trouve une, une bulle près de l'horloge et un bandeau dans la galerie te le disent : clique sur **Installer maintenant**, Kinema se ferme, se met à jour et revient tout seul. **Réglages > Mises à jour** permet de vérifier à la main ou de couper la recherche automatique.
+Kinema cherche une nouvelle version une fois par jour, en silence, à partir de 9 h (ou dès que possible si le PC était éteint). Quand il en trouve une, une bulle près de l'horloge et un bandeau dans la galerie te le disent : clique sur **Installer maintenant**, Kinema se ferme, se met à jour et revient tout seul. **Réglages > Mises à jour** permet de vérifier à la main ou de couper la recherche automatique.
 
 ## Désinstaller
 

@@ -18,6 +18,9 @@ use windows::core::{BSTR, Interface, Result, implement};
 
 /// Message envoyé à la fenêtre de contrôle quand une vidéo est illisible (WPARAM = numéro d'écran).
 pub const WM_VIDEO_ERROR: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 11;
+/// Message envoyé à la fenêtre de contrôle quand la carte graphique a été réinitialisée par Windows
+/// (réveil de veille, pilote redémarré) : le moteur doit tout recréer.
+pub const WM_VIDEO_DEVICE_LOST: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 12;
 
 /// Fenêtre d'un écran, telle que le fil de rendu doit la connaître.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +36,8 @@ pub enum Cmd {
     Paused(bool),
     Mute(bool),
     Event { index: usize, event: u32 },
+    /// Recrée la carte graphique et le lecteur (les fenêtres sont à renvoyer ensuite avec `SetWalls`).
+    ResetGpu,
     Quit,
 }
 
@@ -266,7 +271,7 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
             return;
         }
     }
-    let gpu = match Gpu::new() {
+    let mut gpu = match Gpu::new() {
         Ok(g) => g,
         Err(e) => {
             sys::log(&format!("initialisation vidéo impossible : {e}"));
@@ -278,6 +283,7 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
     let mut walls: Vec<Option<Wall>> = Vec::new();
     let mut output: Option<IDXGIOutput> = None;
     let (mut paused, mut mute) = (false, true);
+    let mut last_lost_report: Option<Instant> = None;
 
     loop {
         let active = !paused && walls.iter().flatten().any(|w| w.has_source);
@@ -306,6 +312,17 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                         let _ = MFShutdown();
                     }
                     return;
+                }
+                Cmd::ResetGpu => {
+                    walls.clear();
+                    output = None;
+                    match Gpu::new() {
+                        Ok(g) => {
+                            gpu = g;
+                            sys::log("carte graphique et lecteur recréés");
+                        }
+                        Err(e) => sys::log(&format!("recréation de la carte graphique impossible : {e}")),
+                    }
                 }
                 Cmd::SetWalls(specs) => {
                     walls.clear();
@@ -360,6 +377,19 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                         }
                     }
                 }
+            }
+        }
+
+        // Windows a réinitialisé la carte graphique (réveil de veille, pilote) : on prévient le moteur,
+        // au plus une fois toutes les 5 secondes.
+        if !walls.is_empty()
+            && unsafe { gpu.device.GetDeviceRemovedReason() }.is_err()
+            && last_lost_report.is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+        {
+            last_lost_report = Some(Instant::now());
+            sys::log(&format!("carte graphique perdue : {:?}", unsafe { gpu.device.GetDeviceRemovedReason() }));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(controller as *mut _)), WM_VIDEO_DEVICE_LOST, WPARAM(0), LPARAM(0));
             }
         }
 
