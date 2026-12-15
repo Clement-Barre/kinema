@@ -2,37 +2,105 @@
 
 <img src="assets/icon-256.png" width="96" align="right" alt="Logo Kinema">
 
-Fond d'écran vidéo pour Windows 11, conçu pour consommer le moins possible de processeur, de mémoire et de batterie.
+Fond d'écran vidéo pour **Windows 11**, conçu pour consommer le moins possible de processeur, de mémoire et de batterie.
 Écrit en Rust, sans navigateur embarqué : la vidéo est décodée par la carte graphique (Media Foundation) et dessinée avec Direct3D 11.
+
+[**Télécharger la dernière version**](https://github.com/Clement-Barre/kinema/releases/latest) · [Notes de version](docs/notes)
 
 ## Installer
 
-1. Dans **Releases**, télécharge `KinemaSetup-X.Y.Z.exe` et lance-le (pas besoin de droits administrateur).
-2. Windows affiche « Windows a protégé votre PC » (le fichier n'est pas signé) : **Informations complémentaires**, puis **Exécuter quand même**.
-3. Kinema s'ouvre : ajoute un dossier ou une vidéo, clique sur une miniature. C'est tout.
+1. Va sur la page [Releases](https://github.com/Clement-Barre/kinema/releases/latest) et télécharge **`KinemaSetup-X.Y.Z.exe`** (la section « Assets »).
+2. Lance-le. Pas besoin de droits administrateur : Kinema s'installe dans ton profil.
+3. Windows affiche **« Windows a protégé votre PC »**, car le fichier n'est pas signé. Clique sur **Informations complémentaires**, puis **Exécuter quand même**.
+4. Suis l'assistant. Tu peux cocher « Lancer Kinema avec Windows » pour que le fond revienne tout seul à chaque démarrage.
 
-Kinema se retrouve ensuite dans le menu Démarrer. L'icône près de l'horloge (flèche ^ si elle est cachée) : clic gauche pour ouvrir la galerie, clic droit pour vidéo suivante, pause ou quitter.
-Une version portable (`kinema-X.Y.Z-portable.exe`, sans installation) est aussi fournie.
+Une version portable (`kinema-X.Y.Z-portable.exe`, sans installation) est aussi fournie dans les mêmes fichiers.
 
-## Fonctions
+**Prérequis** : Windows 11, 64 bits. Des vidéos en mp4, m4v, mov, wmv, avi ou mkv (H.264 ou H.265 recommandés).
 
-- Galerie avec miniatures : dossiers et vidéos de ta bibliothèque
-- Vidéo fixe en boucle, ou dossier en **lecture aléatoire sans répétition** (changement toutes les 1 min à 2 h)
-- Même fond sur tous les écrans, ou un fond par écran
-- Pause automatique : application en plein écran, batterie, session verrouillée / écran éteint
-- Muet par défaut, son activable ; lancement avec Windows (option)
-- Formats : mp4, m4v, mov, wmv, avi, mkv (H.264 / H.265 recommandés)
+## Premiers pas
+
+1. Au premier lancement, la galerie s'ouvre. Clique sur **Ajouter un dossier** (ou une vidéo seule) et choisis l'endroit où tu ranges tes vidéos. Les sous-dossiers sont lus aussi.
+2. Clique sur une miniature : la vidéo devient ton fond d'écran, derrière les icônes du bureau.
+3. Ferme la galerie quand tu veux. Le fond continue de tourner grâce à l'icône de Kinema près de l'horloge (clique sur la flèche ^ si elle est cachée).
+
+### L'icône près de l'horloge
+
+- **Clic gauche** : ouvre la galerie.
+- **Clic droit** : vidéo suivante, pause, ou **Quitter Kinema**.
+
+Quitter Kinema rend ton fond d'écran Windows habituel.
+
+### Lecture aléatoire
+
+Choisis un dossier, ou **Toutes les vidéos**, comme source. Kinema change de vidéo à l'intervalle réglé (de 1 minute à 2 heures) et ne rejoue une vidéo qu'après être passé par toutes les autres. Le bouton **Suivante** (galerie ou icône) change tout de suite.
+
+La vidéo en cours est entourée de bleu dans la galerie, avec le badge « En cours ».
+
+### Gérer ses vidéos
+
+Au survol d'une miniature :
+
+- le **crayon** renomme la vidéo (seul le nom affiché dans Kinema change, jamais le fichier) ;
+- l'**œil** l'exclut de la lecture aléatoire (elle reste dans la galerie et peut toujours être choisie à la main).
+
+## Réglages
+
+- **Écrans** : même fond sur tous les écrans, ou un fond par écran.
+- **Pauses automatiques** : application en plein écran, batterie, session verrouillée ou écran éteint. La vidéo s'arrête et le processeur se repose.
+- **Son** : muet par défaut, activable.
+- **Démarrage** : lancement avec Windows.
+- **Mises à jour** : voir ci-dessous.
+- **Dépannage** : bouton pour ouvrir le journal.
+
+## Mises à jour
+
+Kinema cherche une nouvelle version au démarrage, puis une fois par jour. Quand il en trouve une, une bulle près de l'horloge et un bandeau dans la galerie te le disent : clique sur **Installer maintenant**, Kinema se ferme, se met à jour et revient tout seul. **Réglages > Mises à jour** permet de vérifier à la main ou de couper la recherche automatique.
+
+## Désinstaller
+
+**Paramètres Windows > Applications > Applications installées > Kinema > Désinstaller.**
+Tes réglages restent dans `%APPDATA%\kinema` ; supprime ce dossier pour repartir de zéro.
+
+## Un problème ?
+
+| Symptôme | Piste |
+|---|---|
+| Écran noir ou fond qui ne démarre pas | Vérifie que la vidéo est en H.264 ou H.265. Ouvre le journal (Réglages > Dépannage > Ouvrir le journal) : le message d'erreur y est. |
+| La vidéo s'est arrêtée toute seule | Une pause automatique est active (plein écran, batterie, verrouillage). Regarde les réglages de pause. |
+| Windows bloque l'installeur | Normal, le fichier n'est pas signé : *Informations complémentaires > Exécuter quand même*. |
+| La recherche de mise à jour échoue | Vérifie ta connexion. Sinon, télécharge l'installeur sur la page Releases et lance-le par-dessus. |
+| Les icônes du bureau ont disparu ou sont devant la vidéo | Quitte puis relance Kinema. Si le problème persiste, ouvre une *issue* avec le journal. |
+
+Le journal est dans `%APPDATA%\kinema\kinema.log`. Pour signaler un bug, ouvre une [issue](https://github.com/Clement-Barre/kinema/issues) en joignant ce fichier (il ne contient que des noms de vidéos et des messages techniques, relis-le avant de l'envoyer).
 
 ## Comment c'est fait
 
-- `kinema.exe --engine` : le **moteur**, toujours léger (fenêtres derrière les icônes, lecteur, icône près de l'horloge).
-- `kinema.exe` : la **galerie** (Slint), un programme à part qui ne consomme plus rien une fois fermé. Elle écrit les réglages (`%APPDATA%\kinema\config.json`) et prévient le moteur.
-- Journal : `%APPDATA%\kinema\kinema.log` (Réglages > Dépannage > Ouvrir le journal).
+- `kinema.exe --engine` : le **moteur**, toujours léger (fenêtres derrière les icônes, lecteur, icône près de l'horloge, minuteurs et pauses).
+- `kinema.exe` : la **galerie** ([Slint](https://slint.dev)), un programme à part qui ne consomme plus rien une fois fermé. Elle écrit les réglages (`%APPDATA%\kinema\config.json`) et prévient le moteur. Le moteur écrit `state.json` (vidéo en cours).
+- Code : `src/app.rs` (moteur), `src/render.rs` (vidéo + Direct3D 11), `src/wallpaper.rs` (accrochage au bureau), `src/gallery.rs` et `ui/app.slint` (galerie), `src/update.rs` (mises à jour).
 
 ## Compiler
 
-```
+Il faut [Rust](https://rustup.rs) (édition 2024) sous Windows.
+
+```powershell
+cargo test
 cargo build --release
 ```
 
-GitHub Actions compile, teste et fabrique l'installeur (Inno Setup) à chaque push. Sur `main`, une release est créée dès que la version du `Cargo.toml` est nouvelle ; ses notes viennent de `docs/notes/vX.Y.Z.md`.
+L'exécutable est dans `target\release\kinema.exe`. Pour tester, quitte d'abord un Kinema déjà installé.
+
+## Contribuer
+
+Les contributions sont bienvenues. Ouvre une *issue* pour discuter d'un changement, puis une *pull request* depuis une branche. GitHub Actions lance les tests et compile sur Windows ; la PR doit être au vert pour être fusionnée.
+
+### Publier une version (mainteneur)
+
+1. Monter `version` dans `Cargo.toml`.
+2. Écrire les notes dans `docs/notes/vX.Y.Z.md`.
+3. Fusionner dans `main` : la CI fabrique l'installeur (Inno Setup, `installer/kinema.iss`) et crée la release dès que cette version n'existe pas encore. Les branches fusionnées sont supprimées automatiquement.
+
+## Licence
+
+[MIT](LICENSE)
