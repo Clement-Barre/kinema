@@ -1,5 +1,6 @@
 //! Liste de vidéos d'un dossier, lue dans un ordre aléatoire sans répétition.
 
+use crate::config::{Config, Source};
 use std::path::{Path, PathBuf};
 
 /// Formats lus nativement par Media Foundation (décodage matériel possible).
@@ -30,6 +31,33 @@ pub fn scan(folder: &Path) -> Vec<PathBuf> {
     walk(folder, 0, &mut v);
     v.sort();
     v
+}
+
+/// Toutes les vidéos de la bibliothèque (dossiers lus en entier, vidéos seules), sans doublon.
+pub fn library_files(cfg: &Config) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in &cfg.library {
+        let p = Path::new(entry);
+        if p.is_dir() {
+            out.extend(scan(p));
+        } else if is_video(p) {
+            out.push(p.to_path_buf());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|f| seen.insert(crate::config::key(&f.to_string_lossy())));
+    out
+}
+
+/// Vidéos candidates pour un fond en lecture aléatoire, sans celles exclues par l'utilisateur.
+/// Une vidéo fixe est toujours jouée, même exclue de l'aléatoire.
+pub fn files_for(source: &Source, cfg: &Config) -> Vec<PathBuf> {
+    let files = match source {
+        Source::Video(p) => return vec![PathBuf::from(p)],
+        Source::Folder(f) => scan(Path::new(f)),
+        Source::Library => library_files(cfg),
+    };
+    files.into_iter().filter(|f| !cfg.is_hidden(&f.to_string_lossy())).collect()
 }
 
 /// Tirage au sort « en sac » : chaque vidéo passe une fois avant que le cycle recommence,
@@ -117,6 +145,27 @@ mod tests {
         let found = scan(&dir);
         let names: Vec<_> = found.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(names, ["a.mkv", "b.mp4"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hidden_videos_are_left_out_of_random_play() {
+        let dir = std::env::temp_dir().join(format!("kinema-hide-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for n in ["a.mp4", "b.mp4", "sub/c.mp4"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let solo = dir.join("sub/c.mp4").to_string_lossy().to_string();
+        let mut cfg = Config::default();
+        cfg.add_to_library(&dir.to_string_lossy());
+        cfg.add_to_library(&solo); // déjà dans le dossier : pas de doublon
+        assert_eq!(library_files(&cfg).len(), 3);
+        cfg.set_hidden(&dir.join("a.mp4").to_string_lossy(), true);
+        assert_eq!(files_for(&Source::Library, &cfg).len(), 2);
+        assert_eq!(files_for(&Source::Folder(dir.to_string_lossy().into()), &cfg).len(), 2);
+        // Une vidéo fixe reste jouée même si elle est exclue de l'aléatoire.
+        let a = dir.join("a.mp4").to_string_lossy().to_string();
+        assert_eq!(files_for(&Source::Video(a.clone()), &cfg), vec![PathBuf::from(a)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

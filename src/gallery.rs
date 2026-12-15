@@ -3,7 +3,9 @@
 
 slint::include_modules!();
 
-use crate::config::{AttachMode, Config, INTERVALS, Source};
+use crate::config::{self, AttachMode, Config, INTERVALS, Source};
+use crate::state::PlayState;
+use crate::update::Available;
 use crate::playlist;
 use crate::sys;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -31,6 +33,10 @@ struct State {
     thumbs: HashMap<String, Image>,
     generation: Arc<AtomicU64>,
     thumb_tx: Sender<(u64, String)>,
+    /// Ce que le moteur joue (relu chaque seconde).
+    play_state: PlayState,
+    state_mtime: Option<std::time::SystemTime>,
+    update: Option<Available>,
 }
 
 thread_local! {
@@ -39,7 +45,7 @@ thread_local! {
 }
 
 fn file_name(p: &str) -> String {
-    Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())
+    config::file_name(p)
 }
 
 fn interval_label(m: u32) -> String {
@@ -98,27 +104,19 @@ impl State {
 
     fn refresh_videos(&mut self, ui: &AppWindow) {
         let selected = self.selected_path(ui);
-        let sources: Vec<String> = match &selected {
+        let mut files: Vec<String> = match &selected {
+            Some(p) if Path::new(p).is_dir() => playlist::scan(Path::new(p)).into_iter().map(|f| f.to_string_lossy().to_string()).collect(),
             Some(p) => vec![p.clone()],
-            None => self.cfg.library.clone(),
+            None => playlist::library_files(&self.cfg).into_iter().map(|f| f.to_string_lossy().to_string()).collect(),
         };
-        let mut files: Vec<String> = Vec::new();
-        for s in &sources {
-            let p = Path::new(s);
-            if p.is_dir() {
-                files.extend(playlist::scan(p).into_iter().map(|f| f.to_string_lossy().to_string()));
-            } else if playlist::is_video(p) {
-                files.push(s.clone());
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        files.retain(|f| seen.insert(f.to_lowercase()));
+        files.retain(|f| playlist::is_video(Path::new(f)));
 
         ui.set_gallery_title(match &selected {
             Some(p) => file_name(p).into(),
             None => "Toutes les vidéos".into(),
         });
-        ui.set_selected_is_folder(selected.as_deref().is_some_and(|p| Path::new(p).is_dir()));
+        let is_folder = selected.as_deref().is_some_and(|p| Path::new(p).is_dir());
+        ui.set_selected_is_folder(is_folder);
 
         let batch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cards: Vec<VideoCard> = files
@@ -130,10 +128,11 @@ impl State {
                 }
                 VideoCard {
                     path: f.into(),
-                    name: file_name(f).into(),
+                    name: self.cfg.display_name(f).into(),
                     has_thumb: thumb.is_some(),
                     thumb: thumb.unwrap_or_default(),
-                    active: false,
+                    playing: false,
+                    hidden: self.cfg.is_hidden(f),
                 }
             })
             .collect();
@@ -141,40 +140,98 @@ impl State {
         self.refresh_status(ui);
     }
 
-    /// Bandeau « fond actuel » et carte mise en avant.
+    /// Bandeau « fond actuel » et contour bleu sur la vidéo qui passe.
     fn refresh_status(&self, ui: &AppWindow) {
         let target = self.target(ui);
         let where_ = match &target {
-            None if self.monitors.len() > 1 => "tous les écrans".to_string(),
-            None => "l'écran".to_string(),
-            Some(_) => format!("l'écran {}", ui.get_screen_index() + 1),
+            None if self.monitors.len() > 1 => "Tous les écrans".to_string(),
+            None => "Fond".to_string(),
+            Some(_) => format!("Écran {}", ui.get_screen_index() + 1),
         };
         let src = match &target {
             None => self.cfg.source.as_ref(),
             Some(t) => self.cfg.source_for(t),
         };
-        let label = match src {
-            None => format!("Aucun fond vidéo sur {where_} : clique sur une vidéo pour l'appliquer."),
-            Some(Source::Video(p)) => format!("Sur {where_} : {} (en boucle)", file_name(p)),
-            Some(Source::Folder(f)) => format!(
-                "Sur {where_} : dossier « {} » en aléatoire, nouvelle vidéo toutes les {}",
-                file_name(f),
-                interval_label(self.cfg.interval_minutes)
-            ),
+        // Vidéo en cours sur l'écran visé (ou sur n'importe quel écran en mode « même fond »).
+        let now = match &target {
+            Some(t) => self.play_state.playing.get(t).cloned(),
+            None => self.play_state.playing.values().next().cloned(),
         };
+        let every = interval_label(self.cfg.interval_minutes);
+        let mut label = match src {
+            None => format!("{where_} · aucune vidéo : clique sur une miniature pour la mettre en fond."),
+            Some(Source::Video(p)) => format!("{where_} · « {} » en boucle", self.cfg.display_name(p)),
+            Some(Source::Folder(f)) => format!("{where_} · dossier « {} » en aléatoire, toutes les {every}", file_name(f)),
+            Some(Source::Library) => format!("{where_} · toutes les vidéos en aléatoire, toutes les {every}"),
+        };
+        let random = matches!(src, Some(Source::Folder(_) | Source::Library));
+        if self.play_state.paused && src.is_some() {
+            label.push_str(" · en pause");
+        }
+        ui.set_now_playing(match (&now, src) {
+            (Some(n), Some(_)) => self.cfg.display_name(n).into(),
+            _ => "".into(),
+        });
+
+        // Bouton « lecture aléatoire » : pour le dossier choisi ou toute la bibliothèque, sauf s'il tourne déjà.
+        let candidate = match self.selected_path(ui) {
+            Some(p) if Path::new(&p).is_dir() => Some(Source::Folder(p)),
+            Some(_) => None,
+            None if !self.cfg.library.is_empty() => Some(Source::Library),
+            None => None,
+        };
+        ui.set_random_label(match &candidate {
+            Some(c) if src == Some(c) => "".into(),
+            Some(Source::Folder(_)) => "Lecture aléatoire de ce dossier".into(),
+            Some(_) => "Lecture aléatoire de toutes les vidéos".into(),
+            None => "".into(),
+        });
         ui.set_current_label(label.into());
         ui.set_has_source(src.is_some());
-        let active = match src {
-            Some(Source::Video(p)) => p.to_lowercase(),
-            _ => String::new(),
-        };
+        ui.set_is_random(random);
+        let now = now.map(|n| config::key(&n)).unwrap_or_default();
         for i in 0..self.videos.row_count() {
             if let Some(mut c) = self.videos.row_data(i) {
-                let a = c.path.to_lowercase() == active;
-                if c.active != a {
-                    c.active = a;
+                let playing = src.is_some() && config::key(&c.path) == now;
+                let hidden = self.cfg.is_hidden(&c.path);
+                let name: SharedString = self.cfg.display_name(&c.path).into();
+                if c.playing != playing || c.hidden != hidden || c.name != name {
+                    c.playing = playing;
+                    c.hidden = hidden;
+                    c.name = name;
                     self.videos.set_row_data(i, c);
                 }
+            }
+        }
+    }
+
+    /// Relit l'état du moteur s'il a changé (appelé chaque seconde).
+    fn poll_engine(&mut self, ui: &AppWindow) {
+        let path = sys::state_path();
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime != self.state_mtime {
+            self.state_mtime = mtime;
+            self.play_state = PlayState::load(&path);
+            self.refresh_status(ui);
+        }
+    }
+
+    fn set_update(&mut self, ui: &AppWindow, result: Result<Option<Available>, String>) {
+        ui.set_update_busy(false);
+        match result {
+            Ok(Some(up)) => {
+                ui.set_update_version(up.version.clone().into());
+                ui.set_update_status(format!("La version {} est prête à être installée.", up.version).into());
+                self.update = Some(up);
+            }
+            Ok(None) => {
+                ui.set_update_version("".into());
+                ui.set_update_status("Kinema est à jour.".into());
+                self.update = None;
+            }
+            Err(e) => {
+                sys::log(&format!("recherche de mise à jour impossible : {e}"));
+                ui.set_update_status("Impossible de joindre GitHub (connexion internet ?).".into());
             }
         }
     }
@@ -188,6 +245,7 @@ impl State {
         ui.set_pause_battery(c.pause_battery);
         ui.set_pause_locked(c.pause_locked);
         ui.set_autostart(sys::autostart_enabled());
+        ui.set_check_updates(c.check_updates);
         ui.set_attach_index(match c.attach_mode {
             AttachMode::Auto => 0,
             AttachMode::Workerw => 1,
@@ -256,6 +314,14 @@ fn start_thumbnail_worker(generation: Arc<AtomicU64>) -> Sender<(u64, String)> {
     tx
 }
 
+/// Cherche une mise à jour sur un fil à part, puis affiche le résultat.
+fn check_update_async() {
+    std::thread::spawn(|| {
+        let result = sys::fetch_update();
+        let _ = slint::invoke_from_event_loop(move || with_state(|st, ui| st.set_update(ui, result)));
+    });
+}
+
 pub fn run() {
     unsafe {
         // Une seule galerie : si elle est déjà ouverte, on la ramène devant.
@@ -296,6 +362,9 @@ pub fn run() {
         thumbs: HashMap::new(),
         thumb_tx: start_thumbnail_worker(generation.clone()),
         generation,
+        play_state: PlayState::default(),
+        state_mtime: None,
+        update: None,
     }));
     STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
@@ -317,6 +386,7 @@ pub fn run() {
     {
         let st = state.borrow();
         ui.set_videos(ModelRc::from(st.videos.clone()));
+        ui.set_update_status("".into());
         st.load_settings_into(&ui);
         st.refresh_library(&ui);
     }
@@ -360,20 +430,55 @@ pub fn run() {
     });
     ui.on_apply_folder(|| {
         with_state(|st, ui| {
-            if let Some(p) = st.selected_path(ui).filter(|p| Path::new(p).is_dir()) {
-                let target = st.target(ui);
-                st.cfg.set_source(target.as_deref(), Source::Folder(p));
-                st.save();
-                st.refresh_status(ui);
-            }
-        })
-    });
-    ui.on_clear_source(|| {
-        with_state(|st, ui| {
+            let source = match st.selected_path(ui) {
+                Some(p) if Path::new(&p).is_dir() => Source::Folder(p),
+                Some(_) => return,
+                None => Source::Library,
+            };
             let target = st.target(ui);
-            st.cfg.clear_source(target.as_deref());
+            st.cfg.set_source(target.as_deref(), source);
             st.save();
             st.refresh_status(ui);
+        })
+    });
+    ui.on_rename_video(|path, name| {
+        with_state(|st, ui| {
+            st.cfg.rename(&path, &name);
+            st.save();
+            st.refresh_status(ui);
+        })
+    });
+    ui.on_toggle_hidden(|path| {
+        with_state(|st, ui| {
+            let hide = !st.cfg.is_hidden(&path);
+            st.cfg.set_hidden(&path, hide);
+            st.save();
+            st.refresh_status(ui);
+        })
+    });
+    ui.on_check_update(|| {
+        with_state(|_st, ui| {
+            ui.set_update_busy(true);
+            ui.set_update_status("Recherche en cours…".into());
+        });
+        check_update_async();
+    });
+    ui.on_install_update(|| {
+        with_state(|st, ui| {
+            let Some(up) = st.update.clone() else { return };
+            ui.set_update_busy(true);
+            ui.set_update_status(format!("Téléchargement de Kinema {}… Kinema va se fermer puis revenir tout seul.", up.version).into());
+            std::thread::spawn(move || {
+                if let Err(e) = sys::install_update(&up) {
+                    sys::log(&format!("mise à jour impossible : {e}"));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_state(|_st, ui| {
+                            ui.set_update_busy(false);
+                            ui.set_update_status(format!("Le téléchargement a échoué : {e}").into());
+                        })
+                    });
+                }
+            });
         })
     });
     ui.on_next_video(|| sys::notify_engine(sys::WM_KINEMA_NEXT));
@@ -394,6 +499,7 @@ pub fn run() {
             c.pause_fullscreen = ui.get_pause_fullscreen();
             c.pause_battery = ui.get_pause_battery();
             c.pause_locked = ui.get_pause_locked();
+            c.check_updates = ui.get_check_updates();
             c.attach_mode = match ui.get_attach_index() {
                 1 => AttachMode::Workerw,
                 2 => AttachMode::Progman,
@@ -407,6 +513,15 @@ pub fn run() {
         })
     });
     ui.on_open_log(|| sys::open_path(&sys::log_path().to_string_lossy()));
+
+    // La vidéo en cours peut changer à tout moment (rotation, « Suivante ») : on relit l'état du moteur.
+    let poll = slint::Timer::default();
+    poll.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), || {
+        with_state(|st, ui| st.poll_engine(ui));
+    });
+    if state.borrow().cfg.check_updates {
+        check_update_async();
+    }
 
     if let Err(e) = ui.run() {
         sys::log(&format!("galerie : {e}"));

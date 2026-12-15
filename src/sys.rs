@@ -42,6 +42,11 @@ pub fn config_path() -> PathBuf {
     base.join("kinema").join("config.json")
 }
 
+/// `%APPDATA%\kinema\state.json` (vidéo en cours, écrite par le moteur)
+pub fn state_path() -> PathBuf {
+    config_path().with_file_name("state.json")
+}
+
 /// `%APPDATA%\kinema\kinema.log`
 pub fn log_path() -> PathBuf {
     config_path().with_file_name("kinema.log")
@@ -229,6 +234,44 @@ pub fn thumbnail(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
         let _ = DeleteObject(HGDIOBJ(bmp.0));
         out
     }
+}
+
+// ---------- Mises à jour ----------
+
+/// Télécharge une adresse dans un fichier (HTTPS et redirections gérés par Windows).
+fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    let u = wide(url);
+    let d = wide(&dest.to_string_lossy());
+    unsafe {
+        windows::Win32::System::Com::Urlmon::URLDownloadToFileW(None, PCWSTR(u.as_ptr()), PCWSTR(d.as_ptr()), 0, None)
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Demande à GitHub s'il existe une version plus récente. `Err` : pas de réponse (hors ligne…).
+pub fn fetch_update() -> Result<Option<crate::update::Available>, String> {
+    let tmp = std::env::temp_dir().join(format!("kinema-latest-{}.json", std::process::id()));
+    // Paramètre unique : évite une réponse gardée en cache par Windows.
+    download(&format!("{}?t={}", crate::update::LATEST_URL, now_secs()), &tmp)?;
+    let json = std::fs::read_to_string(&tmp).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tmp);
+    Ok(crate::update::newer_release(&json, env!("CARGO_PKG_VERSION")))
+}
+
+/// Télécharge l'installeur et le lance en mode silencieux : il ferme Kinema, le remplace et le relance.
+pub fn install_update(update: &crate::update::Available) -> Result<(), String> {
+    let dest = std::env::temp_dir().join(format!("KinemaSetup-{}.exe", update.version));
+    download(&update.installer_url, &dest)?;
+    log(&format!("mise à jour {} téléchargée, installation", update.version));
+    std::process::Command::new(&dest)
+        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 // ---------- Démarrage avec Windows ----------

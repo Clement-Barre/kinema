@@ -4,6 +4,7 @@
 use crate::config::{Config, Source};
 use crate::playlist::{self, Shuffler};
 use crate::render::{Cmd, Renderer, WM_VIDEO_ERROR};
+use crate::state::PlayState;
 use crate::sys;
 use crate::wallpaper::{self, Wallpaper};
 use std::collections::HashMap;
@@ -17,7 +18,8 @@ use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -25,6 +27,11 @@ use windows::core::{PCWSTR, w};
 const WM_TRAY: u32 = WM_APP + 1;
 const TIMER_ROTATE: usize = 1;
 const TIMER_STATE: usize = 2;
+const TIMER_UPDATE: usize = 3;
+/// Un fil de recherche de mise à jour a trouvé une version (LPARAM : Box<String> du numéro).
+const WM_UPDATE_FOUND: u32 = WM_APP + 20;
+/// Clic sur la bulle de notification (NIN_BALLOONUSERCLICK).
+const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 const WM_WTSSESSION_CHANGE_MSG: u32 = 0x02B1;
 
 const ID_OPEN: usize = 100;
@@ -46,6 +53,10 @@ struct App {
     paused_sent: Option<bool>,
     errors_in_a_row: u32,
     taskbar_created: u32,
+    /// Vidéo en cours sur chaque fenêtre (même ordre que `walls`).
+    playing: Vec<Option<String>>,
+    /// Version déjà annoncée par une bulle (une seule fois).
+    notified_update: Option<String>,
 }
 
 impl App {
@@ -61,7 +72,19 @@ impl App {
             self.paused_sent = Some(paused);
             sys::log(if paused { "pause" } else { "lecture" });
             self.renderer.send(Cmd::Paused(paused));
+            self.write_state();
         }
+    }
+
+    /// Indique à la galerie ce qui passe sur chaque écran.
+    fn write_state(&self) {
+        let mut st = PlayState { paused: self.paused_sent.unwrap_or(false), ..Default::default() };
+        for (w, p) in self.walls.iter().zip(&self.playing) {
+            if let Some(p) = p {
+                st.playing.insert(w.monitor.name.clone(), p.clone());
+            }
+        }
+        st.save(&sys::state_path());
     }
 
     /// (Re)crée une fenêtre par écran qui a un fond, puis lance les vidéos.
@@ -80,6 +103,7 @@ impl App {
         self.renderer.send(Cmd::SetWalls(walls.iter().map(|w| w.spec()).collect()));
         self.renderer.send(Cmd::Mute(self.cfg.mute));
         let had_walls = !self.walls.is_empty();
+        self.playing = vec![None; walls.len()];
         self.walls = walls; // les anciennes fenêtres sont détruites ici
         if self.walls.is_empty() && had_walls {
             sys::refresh_windows_wallpaper();
@@ -88,28 +112,32 @@ impl App {
         self.play(false);
     }
 
-    /// Choisit et lance la vidéo de chaque écran. `only_folders` : rotation (les vidéos fixes ne bougent pas).
-    fn play(&mut self, only_folders: bool) {
+    /// Choisit et lance la vidéo de chaque écran. `only_random` : rotation (les vidéos fixes ne bougent pas).
+    fn play(&mut self, only_random: bool) {
         let mut sync_pick: Option<String> = None;
         for i in 0..self.walls.len() {
             let screen = self.walls[i].monitor.name.clone();
             let Some(src) = self.cfg.source_for(&screen).cloned() else { continue };
             let path = match &src {
                 Source::Video(p) => {
-                    if only_folders {
+                    if only_random && self.playing[i].is_some() {
                         continue;
                     }
                     Some(p.clone())
                 }
-                Source::Folder(f) => {
+                Source::Folder(_) | Source::Library => {
                     let shared = self.cfg.sync_screens;
                     if shared && sync_pick.is_some() {
                         sync_pick.clone()
                     } else {
-                        let key = if shared { f.clone() } else { format!("{f}|{screen}") };
-                        let files = playlist::scan(f.as_ref());
+                        let base = match &src {
+                            Source::Folder(f) => f.clone(),
+                            _ => "*bibliothèque*".to_string(),
+                        };
+                        let key = if shared { base.clone() } else { format!("{base}|{screen}") };
+                        let files = playlist::files_for(&src, &self.cfg);
                         if files.is_empty() {
-                            sys::log(&format!("aucune vidéo lisible dans {f}"));
+                            sys::log(&format!("aucune vidéo lisible pour {base}"));
                         }
                         let pick = self.shufflers.entry(key).or_default().next(&files).map(|p| p.to_string_lossy().to_string());
                         if shared {
@@ -120,10 +148,58 @@ impl App {
                 }
             };
             if let Some(path) = path {
+                self.playing[i] = Some(path.clone());
                 self.renderer.send(Cmd::Play { index: i, path });
             }
         }
+        self.write_state();
         self.apply_pause();
+    }
+
+    /// Cherche une mise à jour sans bloquer le moteur.
+    fn check_update_in_background(&self) {
+        if !self.cfg.check_updates {
+            return;
+        }
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            if let Ok(Some(up)) = sys::fetch_update() {
+                let data = Box::into_raw(Box::new(up.version)) as isize;
+                unsafe {
+                    if PostMessageW(Some(HWND(hwnd as *mut _)), WM_UPDATE_FOUND, WPARAM(0), LPARAM(data)).is_err() {
+                        drop(Box::from_raw(data as *mut String));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Bulle près de l'horloge : « Kinema X est disponible ».
+    fn notify_update(&mut self, version: String) {
+        if self.notified_update.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        sys::log(&format!("mise à jour disponible : {version}"));
+        unsafe {
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                uFlags: NIF_INFO,
+                dwInfoFlags: NIIF_INFO,
+                ..Default::default()
+            };
+            let title = format!("Kinema {version} est disponible");
+            let text = "Clique ici pour ouvrir Kinema et l'installer.";
+            for (d, c) in nid.szInfoTitle.iter_mut().zip(title.encode_utf16().chain(std::iter::once(0))) {
+                *d = c;
+            }
+            for (d, c) in nid.szInfo.iter_mut().zip(text.encode_utf16().chain(std::iter::once(0))) {
+                *d = c;
+            }
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &mut nid);
+        }
+        self.notified_update = Some(version);
     }
 
     fn restart_rotation(&self) {
@@ -236,13 +312,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         app.play(true);
                     }
                     TIMER_STATE => app.apply_pause(),
+                    TIMER_UPDATE => {
+                        // Première recherche une minute après le démarrage, puis une fois par jour.
+                        SetTimer(Some(h), TIMER_UPDATE, 24 * 3600 * 1000, None);
+                        app.check_update_in_background();
+                    }
                     _ => {}
                 }
                 LRESULT(0)
             }
             WM_TRAY => {
                 match l.0 as u32 {
-                    WM_LBUTTONUP => sys::open_gallery(),
+                    WM_LBUTTONUP | NIN_BALLOONUSERCLICK => sys::open_gallery(),
                     WM_RBUTTONUP => app.show_menu(),
                     _ => {}
                 }
@@ -254,6 +335,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             sys::WM_KINEMA_RELOAD => {
                 app.reload();
+                LRESULT(0)
+            }
+            WM_UPDATE_FOUND => {
+                let version = *Box::from_raw(l.0 as *mut String);
+                app.notify_update(version);
                 LRESULT(0)
             }
             sys::WM_KINEMA_NEXT => {
@@ -355,6 +441,8 @@ pub fn run() {
             paused_sent: None,
             errors_in_a_row: 0,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            playing: Vec::new(),
+            notified_update: None,
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
         let app = &mut *app;
@@ -366,6 +454,7 @@ pub fn run() {
         app.rebuild();
         app.restart_rotation();
         SetTimer(Some(hwnd), TIMER_STATE, 3000, None);
+        SetTimer(Some(hwnd), TIMER_UPDATE, 60_000, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
