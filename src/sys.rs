@@ -154,6 +154,8 @@ pub struct Monitor {
     pub name: String,
     /// Rectangle en coordonnées écran (pixels physiques).
     pub rect: RECT,
+    /// Zone utile (sans la barre des tâches).
+    pub work: RECT,
 }
 
 /// Écrans branchés : le principal d'abord, puis de gauche à droite.
@@ -164,7 +166,11 @@ pub fn monitors() -> Vec<Monitor> {
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if unsafe { GetMonitorInfoW(h, &mut info as *mut _ as *mut MONITORINFO) }.as_bool() {
             let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
-            list.push(Monitor { name: String::from_utf16_lossy(&info.szDevice[..len]), rect: info.monitorInfo.rcMonitor });
+            list.push(Monitor {
+                name: String::from_utf16_lossy(&info.szDevice[..len]),
+                rect: info.monitorInfo.rcMonitor,
+                work: info.monitorInfo.rcWork,
+            });
         }
         true.into()
     }
@@ -174,6 +180,63 @@ pub fn monitors() -> Vec<Monitor> {
     }
     list.sort_by_key(|m| (m.rect.left != 0 || m.rect.top != 0, m.rect.left, m.rect.top));
     list
+}
+
+/// Une fenêtre ordinaire couvre-t-elle toute la zone `work` (à `tol` pixels près) ?
+pub fn covers(win: &RECT, work: &RECT, tol: i32) -> bool {
+    win.left <= work.left + tol && win.top <= work.top + tol && win.right >= work.right - tol && win.bottom >= work.bottom - tol
+}
+
+/// Rectangles des fenêtres visibles qui peuvent cacher le bureau : ni réduites, ni sur un autre
+/// bureau virtuel, ni outils, ni transparentes, ni le bureau Windows lui-même ou Kinema.
+fn blocking_windows() -> Vec<RECT> {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+    unsafe extern "system" fn cb(h: HWND, data: LPARAM) -> BOOL {
+        let list = unsafe { &mut *(data.0 as *mut Vec<RECT>) };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return true.into();
+            }
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
+                return true.into();
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked != 0 {
+                return true.into();
+            }
+            let mut buf = [0u16; 64];
+            let n = GetClassNameW(h, &mut buf).max(0) as usize;
+            let class = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+            if matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "KinemaWallpaper" | "KinemaController" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return true.into();
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_ok() {
+                list.push(r);
+            }
+        }
+        true.into()
+    }
+    let mut list: Vec<RECT> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut list as *mut _ as isize));
+    }
+    list
+}
+
+/// Pour chaque zone utile d'écran : une fenêtre la cache-t-elle entièrement ? (la vidéo n'y est alors pas visible)
+pub fn covered_flags(works: &[RECT]) -> Vec<bool> {
+    let wins = blocking_windows();
+    works.iter().map(|w| wins.iter().any(|r| covers(r, w, 16))).collect()
 }
 
 // ---------- Sélecteurs de fichiers ----------
@@ -317,5 +380,30 @@ pub fn set_autostart(enable: bool) {
             let _ = RegDeleteValueW(key, RUN_NAME);
         }
         let _ = RegCloseKey(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(l: i32, t: i32, rt: i32, b: i32) -> RECT {
+        RECT { left: l, top: t, right: rt, bottom: b }
+    }
+
+    #[test]
+    fn maximised_window_covers_the_work_area() {
+        let work = r(0, 0, 1920, 1152); // écran 1920×1200 moins la barre des tâches
+        assert!(covers(&r(-8, -8, 1928, 1160), &work, 16), "fenêtre agrandie (marges invisibles)");
+        assert!(covers(&r(0, 0, 1920, 1200), &work, 16), "plein écran");
+        assert!(!covers(&r(100, 100, 1500, 900), &work, 16), "fenêtre ordinaire");
+        assert!(!covers(&r(0, 0, 960, 1152), &work, 16), "moitié d'écran (fenêtre ancrée)");
+    }
+
+    #[test]
+    fn a_window_on_the_other_screen_does_not_cover_this_one() {
+        let second = r(1920, 0, 3840, 1032);
+        assert!(!covers(&r(-8, -8, 1928, 1160), &second, 16));
+        assert!(covers(&r(1912, -8, 3848, 1040), &second, 16));
     }
 }
