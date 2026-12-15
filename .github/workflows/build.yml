@@ -3,8 +3,11 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -20,8 +23,20 @@ jobs:
         with:
           name: kinema-windows
           path: target/release/kinema.exe
-      - name: Publish release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: target/release/kinema.exe
+
+      # Release automatique : dès que la version du Cargo.toml n'a pas encore de release, on la crée.
+      - name: Release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "La release $tag existe déjà, rien à faire."
+          else
+            cp target/release/kinema.exe "kinema-$tag-windows-x64.exe"
+            gh release create "$tag" "kinema-$tag-windows-x64.exe" \
+              --title "Kinema $version" --target "$GITHUB_SHA" --generate-notes
+          fi
