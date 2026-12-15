@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
 
@@ -19,24 +19,38 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" >> "$GITHUB_OUTPUT"
+
+      - name: Installeur (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" installer\kinema.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target\release\kinema.exe "dist\kinema-${{ steps.v.outputs.version }}-portable.exe"
+
       - uses: actions/upload-artifact@v4
         with:
           name: kinema-windows
-          path: target/release/kinema.exe
+          path: dist/*
 
-      # Release automatique : dès que la version du Cargo.toml n'a pas encore de release, on la crée.
+      # Release automatique sur main : dès que la version du Cargo.toml n'a pas encore de release.
       - name: Release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          tag="v$version"
+          tag="v${{ steps.v.outputs.version }}"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "La release $tag existe déjà, rien à faire."
           else
-            cp target/release/kinema.exe "kinema-$tag-windows-x64.exe"
-            gh release create "$tag" "kinema-$tag-windows-x64.exe" \
-              --title "Kinema $version" --target "$GITHUB_SHA" --generate-notes
+            notes="docs/notes/$tag.md"
+            if [ -f "$notes" ]; then args=(--notes-file "$notes"); else args=(--generate-notes); fi
+            gh release create "$tag" dist/* --title "Kinema ${{ steps.v.outputs.version }}" --target "$GITHUB_SHA" "${args[@]}"
           fi

@@ -1,28 +1,33 @@
 # Kinema
 
+<img src="assets/icon-256.png" width="96" align="right" alt="Logo Kinema">
+
 Fond d'écran vidéo pour Windows 11, conçu pour consommer le moins possible de processeur, de mémoire et de batterie.
-Écrit en Rust, sans navigateur embarqué : le décodage vidéo passe par Media Foundation (carte graphique).
-
-## Fonctions
-
-- Vidéo en fond d'écran, derrière les icônes, sur un ou plusieurs écrans
-- Dossier de vidéos, lecture **aléatoire sans répétition**, changement automatique toutes les N minutes (1 min à 2 h)
-- Même vidéo sur tous les écrans, ou un dossier différent par écran
-- Pause automatique : application en plein écran, batterie, session verrouillée / écran éteint (chaque option se désactive)
-- Muet par défaut, son activable
-- Lancement au démarrage de Windows (option)
-- Tout se règle depuis l'icône de la barre des tâches ; réglages dans `%APPDATA%\kinema\config.json`
-
-Formats : mp4, m4v, mov, wmv, avi, mkv (selon les codecs installés dans Windows ; H.264 / H.265 recommandés).
+Écrit en Rust, sans navigateur embarqué : la vidéo est décodée par la carte graphique (Media Foundation) et dessinée avec Direct3D 11.
 
 ## Installer
 
-1. Télécharge `kinema-vX.Y.Z-windows-x64.exe` dans la page **Releases** et lance-le.
-2. Windows affiche « Windows a protégé votre PC » (le fichier n'est pas signé) : clique sur **Informations complémentaires**, puis **Exécuter quand même**.
-3. Au premier lancement, choisis ton dossier de vidéos (les sous-dossiers sont lus aussi).
-4. Kinema vit dans la barre des tâches : si l'icône n'est pas visible, clique sur la flèche ^ près de l'horloge.
+1. Dans **Releases**, télécharge `KinemaSetup-X.Y.Z.exe` et lance-le (pas besoin de droits administrateur).
+2. Windows affiche « Windows a protégé votre PC » (le fichier n'est pas signé) : **Informations complémentaires**, puis **Exécuter quand même**.
+3. Kinema s'ouvre : ajoute un dossier ou une vidéo, clique sur une miniature. C'est tout.
 
-Si rien ne s'affiche : clic droit sur l'icône, **Compatibilité du bureau**, essaie la méthode 1 puis la 2. **Ouvrir le journal** donne le détail (`%APPDATA%\kinema\kinema.log`).
+Kinema se retrouve ensuite dans le menu Démarrer. L'icône près de l'horloge (flèche ^ si elle est cachée) : clic gauche pour ouvrir la galerie, clic droit pour vidéo suivante, pause ou quitter.
+Une version portable (`kinema-X.Y.Z-portable.exe`, sans installation) est aussi fournie.
+
+## Fonctions
+
+- Galerie avec miniatures : dossiers et vidéos de ta bibliothèque
+- Vidéo fixe en boucle, ou dossier en **lecture aléatoire sans répétition** (changement toutes les 1 min à 2 h)
+- Même fond sur tous les écrans, ou un fond par écran
+- Pause automatique : application en plein écran, batterie, session verrouillée / écran éteint
+- Muet par défaut, son activable ; lancement avec Windows (option)
+- Formats : mp4, m4v, mov, wmv, avi, mkv (H.264 / H.265 recommandés)
+
+## Comment c'est fait
+
+- `kinema.exe --engine` : le **moteur**, toujours léger (fenêtres derrière les icônes, lecteur, icône près de l'horloge).
+- `kinema.exe` : la **galerie** (Slint), un programme à part qui ne consomme plus rien une fois fermé. Elle écrit les réglages (`%APPDATA%\kinema\config.json`) et prévient le moteur.
+- Journal : `%APPDATA%\kinema\kinema.log` (Réglages > Dépannage > Ouvrir le journal).
 
 ## Compiler
 
@@ -30,8 +35,4 @@ Si rien ne s'affiche : clic droit sur l'icône, **Compatibilité du bureau**, es
 cargo build --release
 ```
 
-Le binaire est `target/release/kinema.exe`. GitHub Actions le compile et l'enregistre à chaque push (onglet Actions) ; un tag `vX.Y.Z` crée une release.
-
-## État
-
-Version 0.1.1 : journal de diagnostic, choix de la méthode d'accrochage au bureau, sous-dossiers, messages d'erreur visibles. Les tests automatiques couvrent les réglages et le tirage aléatoire ; l'affichage derrière les icônes et la lecture vidéo doivent encore être validés sur un vrai PC Windows 11.
+GitHub Actions compile, teste et fabrique l'installeur (Inno Setup) à chaque push. Sur `main`, une release est créée dès que la version du `Cargo.toml` est nouvelle ; ses notes viennent de `docs/notes/vX.Y.Z.md`.
