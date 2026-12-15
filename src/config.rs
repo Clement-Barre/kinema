@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// Limites d'images par seconde proposées (0 : cadence de la vidéo).
+pub const FPS_CHOICES: [u32; 3] = [0, 30, 15];
+
 /// Intervalles proposés (en minutes).
 pub const INTERVALS: [u32; 8] = [1, 2, 5, 10, 15, 30, 60, 120];
 
@@ -101,10 +104,13 @@ pub struct Config {
     pub playlists: Vec<PlaylistDef>,
     /// Pause sur un écran dont le bureau est entièrement caché par des fenêtres.
     pub pause_covered: bool,
-    /// Affiche au plus 30 images par seconde (moins de calcul pour les vidéos en 60 images/s).
-    pub limit_fps: bool,
+    /// Images par seconde affichées au plus : 0 = cadence de la vidéo, sinon 30 ou 15.
+    pub max_fps: u32,
 
-    // Anciens champs (v0.1), lus une fois pour la migration puis oubliés.
+    // Anciens champs (v0.1 et 0.4.1), lus une fois pour la migration puis oubliés.
+    /// 0.4.1 : simple interrupteur « limiter à 30 images/s ».
+    #[serde(skip_serializing)]
+    limit_fps: Option<bool>,
     #[serde(skip_serializing)]
     folder: Option<String>,
     #[serde(skip_serializing)]
@@ -129,7 +135,8 @@ impl Default for Config {
             check_updates: true,
             playlists: Vec::new(),
             pause_covered: true,
-            limit_fps: true,
+            max_fps: 30,
+            limit_fps: None,
             folder: None,
             screen_folders: BTreeMap::new(),
         }
@@ -149,6 +156,12 @@ impl Config {
     }
 
     fn migrate(&mut self) {
+        if self.limit_fps.take() == Some(false) {
+            self.max_fps = 0;
+        }
+        if !FPS_CHOICES.contains(&self.max_fps) {
+            self.max_fps = 30;
+        }
         if let Some(f) = self.folder.take() {
             self.add_to_library(&f);
             if self.source.is_none() {
@@ -457,6 +470,25 @@ mod tests {
         c.set_source(None, Source::Playlist("Mix".into()));
         c.remove_from_library("C:\\Vid");
         assert_eq!(c.source, Some(Source::Playlist("Mix".into())));
+    }
+
+    #[test]
+    fn fps_setting_defaults_and_migrates_from_0_4_1() {
+        assert_eq!(Config::default().max_fps, 30);
+        let on: Config = serde_json::from_str(r#"{"limit_fps":true}"#).unwrap();
+        let mut on = on;
+        on.migrate();
+        assert_eq!(on.max_fps, 30);
+        let mut off: Config = serde_json::from_str(r#"{"limit_fps":false}"#).unwrap();
+        off.migrate();
+        assert_eq!(off.max_fps, 0, "l'utilisateur avait coupé la limite");
+        let mut odd: Config = serde_json::from_str(r#"{"max_fps":47}"#).unwrap();
+        odd.migrate();
+        assert_eq!(odd.max_fps, 30, "valeur inconnue : retour à la valeur par défaut");
+        let mut c: Config = serde_json::from_str(r#"{"max_fps":15}"#).unwrap();
+        c.migrate();
+        assert_eq!(c.max_fps, 15);
+        assert!(!serde_json::to_string(&c).unwrap().contains("limit_fps"));
     }
 
     #[test]
