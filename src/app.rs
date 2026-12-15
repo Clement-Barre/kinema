@@ -32,6 +32,8 @@ const TIMER_STATE: usize = 2;
 const TIMER_UPDATE: usize = 3;
 /// Quelques secondes après le réveil de la veille : on recrée la carte graphique et les fonds.
 const TIMER_RESUME: usize = 4;
+/// Quelques secondes après un changement de vidéo ou de pause : on libère la mémoire inutilisée.
+const TIMER_TRIM: usize = 5;
 /// Intervalle de contrôle de la recherche quotidienne (la recherche elle-même a lieu une fois par jour).
 const UPDATE_TICK_MS: u32 = 10 * 60 * 1000;
 /// Une recherche de mise à jour est déjà en cours.
@@ -89,6 +91,13 @@ impl App {
         }
     }
 
+    /// Programme la libération de la mémoire inutilisée (une seule fois, après un moment de calme).
+    fn schedule_trim(&self, ms: u32) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_TRIM, ms, None);
+        }
+    }
+
     /// Écrans dont le bureau est entièrement caché par des fenêtres : leur vidéo n'est pas décodée.
     fn apply_covered(&mut self) {
         let covered = if self.cfg.pause_covered {
@@ -98,6 +107,9 @@ impl App {
             vec![false; self.walls.len()]
         };
         if self.covered_sent.as_ref() != Some(&covered) {
+            if !covered.is_empty() && covered.iter().all(|&c| c) {
+                self.schedule_trim(5000); // tout est en pause : bon moment pour libérer la mémoire
+            }
             self.covered_sent = Some(covered.clone());
             self.renderer.send(Cmd::Covered(covered));
         }
@@ -129,7 +141,7 @@ impl App {
         }
         self.renderer.send(Cmd::SetWalls(walls.iter().map(|w| w.spec()).collect()));
         self.renderer.send(Cmd::Mute(self.cfg.mute));
-        self.renderer.send(Cmd::LimitFps(self.cfg.limit_fps));
+        self.renderer.send(Cmd::MaxFps(self.cfg.max_fps));
         self.covered_sent = None;
         let had_walls = !self.walls.is_empty();
         self.playing = vec![None; walls.len()];
@@ -184,6 +196,7 @@ impl App {
         }
         self.write_state();
         self.apply_pause();
+        self.schedule_trim(20_000); // le temps que la vidéo démarre, puis on libère le surplus
     }
 
     /// Recherche quotidienne : une fois par jour à partir de 9 h, ou dès que possible si le PC
@@ -266,7 +279,7 @@ impl App {
             || new.attach_mode != self.cfg.attach_mode;
         let interval_changed = new.interval_minutes != self.cfg.interval_minutes;
         let mute_changed = new.mute != self.cfg.mute;
-        let fps_changed = new.limit_fps != self.cfg.limit_fps;
+        let fps_changed = new.max_fps != self.cfg.max_fps;
         self.cfg = new;
         sys::log("réglages rechargés");
         if display_changed {
@@ -280,7 +293,7 @@ impl App {
             self.renderer.send(Cmd::Mute(self.cfg.mute));
         }
         if fps_changed {
-            self.renderer.send(Cmd::LimitFps(self.cfg.limit_fps));
+            self.renderer.send(Cmd::MaxFps(self.cfg.max_fps));
         }
         self.apply_pause();
     }
@@ -370,6 +383,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         // elle-même n'a lieu qu'une fois par jour (voir `check_update_if_due`).
                         SetTimer(Some(h), TIMER_UPDATE, UPDATE_TICK_MS, None);
                         app.check_update_if_due();
+                    }
+                    TIMER_TRIM => {
+                        let _ = KillTimer(Some(h), TIMER_TRIM);
+                        sys::trim_memory();
                     }
                     TIMER_RESUME => {
                         let _ = KillTimer(Some(h), TIMER_RESUME);

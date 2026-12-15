@@ -58,7 +58,7 @@ Dans une playlist, le bouton de chaque miniature retire la vidéo de la playlist
 
 - **Écrans** : même fond sur tous les écrans, ou un fond par écran.
 - **Pauses automatiques** : application en plein écran, batterie, session verrouillée ou écran éteint, et bureau entièrement caché par des fenêtres (écran par écran). La vidéo s'arrête et le processeur se repose.
-- **Économies** : une seule lecture quand plusieurs écrans montrent la même vidéo ; option pour limiter l'affichage à 30 images/s.
+- **Économies** : une seule lecture quand plusieurs écrans montrent la même vidéo ; réglage du nombre d'images par seconde (cadence de la vidéo, 30 ou 15).
 - **Son** : muet par défaut, activable.
 - **Démarrage** : lancement avec Windows.
 - **Mises à jour** : voir ci-dessous.

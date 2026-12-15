@@ -182,6 +182,15 @@ pub fn monitors() -> Vec<Monitor> {
     list
 }
 
+/// Rend à Windows la mémoire que le processus n'utilise plus (démarrage, anciennes vidéos).
+/// Ce qui sert vraiment est rechargé tout seul : seul le chiffre affiché au Gestionnaire des tâches baisse.
+pub fn trim_memory() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// Une fenêtre ordinaire couvre-t-elle toute la zone `work` (à `tol` pixels près) ?
 pub fn covers(win: &RECT, work: &RECT, tol: i32) -> bool {
     win.left <= work.left + tol && win.top <= work.top + tol && win.right >= work.right - tol && win.bottom >= work.bottom - tol

@@ -318,7 +318,7 @@ export component AppWindow inherits Window {
     in-out property <bool> pause-battery;
     in-out property <bool> pause-locked;
     in-out property <bool> pause-covered;
-    in-out property <bool> limit-fps;
+    in-out property <int> fps-index;
     in-out property <bool> autostart;
     in-out property <int> attach-index;
     in property <string> version;
@@ -726,9 +726,14 @@ export component AppWindow inherits Window {
                         Switch { checked <=> root.pause-locked; toggled => { root.settings-changed(); } }
                     }
                     Row {
-                        label: "Limiter à 30 images par seconde";
-                        hint: "Moins de travail pour la carte graphique avec les vidéos en 60 images/s. Quasi invisible sur un fond d'écran.";
-                        Switch { checked <=> root.limit-fps; toggled => { root.settings-changed(); } }
+                        label: "Images par seconde";
+                        hint: "Moins d'images = moins de travail pour la carte graphique et la batterie. 30 est quasi invisible sur un fond d'écran ; « Cadence de la vidéo » rend les vidéos en 60 images/s à leur fluidité d'origine.";
+                        ComboBox {
+                            width: 200px;
+                            model: ["Cadence de la vidéo", "30 images/s (conseillé)", "15 images/s (économie)"];
+                            current-index <=> root.fps-index;
+                            selected => { root.settings-changed(); }
+                        }
                     }
                 }
 
