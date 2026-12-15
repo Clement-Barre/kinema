@@ -57,7 +57,8 @@ Dans une playlist, le bouton de chaque miniature retire la vidéo de la playlist
 ## Réglages
 
 - **Écrans** : même fond sur tous les écrans, ou un fond par écran.
-- **Pauses automatiques** : application en plein écran, batterie, session verrouillée ou écran éteint. La vidéo s'arrête et le processeur se repose.
+- **Pauses automatiques** : application en plein écran, batterie, session verrouillée ou écran éteint, et bureau entièrement caché par des fenêtres (écran par écran). La vidéo s'arrête et le processeur se repose.
+- **Économies** : une seule lecture quand plusieurs écrans montrent la même vidéo ; option pour limiter l'affichage à 30 images/s.
 - **Son** : muet par défaut, activable.
 - **Démarrage** : lancement avec Windows.
 - **Mises à jour** : voir ci-dessous.
@@ -83,7 +84,7 @@ Tu peux aussi ouvrir directement une [issue](https://github.com/Clement-Barre/ki
 | Symptôme | Piste |
 |---|---|
 | Écran noir ou fond qui ne démarre pas | Vérifie que la vidéo est en H.264 ou H.265. Ouvre le journal (Réglages > Dépannage > Ouvrir le journal) : le message d'erreur y est. |
-| La vidéo s'est arrêtée toute seule | Une pause automatique est active (plein écran, batterie, verrouillage). Regarde les réglages de pause. |
+| La vidéo s'est arrêtée toute seule | Une pause automatique est active (plein écran, batterie, verrouillage, bureau caché par des fenêtres). Regarde les réglages de pause. |
 | Windows bloque l'installeur | Normal, le fichier n'est pas signé : *Informations complémentaires > Exécuter quand même*. |
 | La recherche de mise à jour échoue | Vérifie ta connexion. Sinon, télécharge l'installeur sur la page Releases et lance-le par-dessus. |
 | Les icônes du bureau ont disparu ou sont devant la vidéo | Quitte puis relance Kinema. Si le problème persiste, ouvre une *issue* avec le journal. |
