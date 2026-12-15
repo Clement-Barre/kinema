@@ -1,7 +1,8 @@
 //! Une fenêtre de fond d'écran par écran, glissée derrière les icônes du bureau,
 //! et un lecteur Media Foundation (décodage par la carte graphique) qui y dessine la vidéo.
 
-use crate::sys::Monitor;
+use crate::config::AttachMode;
+use crate::sys::{self, Monitor};
 use std::path::Path;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, MapWindowPoints};
@@ -69,8 +70,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     }
 }
 
+fn class_of(h: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
 /// Trouve la fenêtre « derrière les icônes » où accrocher le fond d'écran.
-fn desktop_parent() -> Option<HWND> {
+fn desktop_parent(mode: AttachMode) -> Option<HWND> {
     unsafe {
         let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok()?;
         // Demande au bureau de créer la fenêtre WorkerW située derrière les icônes.
@@ -84,6 +91,9 @@ fn desktop_parent() -> Option<HWND> {
             1000,
             Some(&mut res),
         );
+        if mode == AttachMode::Progman {
+            return Some(progman);
+        }
 
         // Windows 10 / 11 avant 24H2 : un WorkerW de premier niveau, frère de celui qui porte les icônes.
         struct Search(Option<HWND>);
@@ -100,13 +110,16 @@ fn desktop_parent() -> Option<HWND> {
         let mut search = Search(None);
         let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut _ as isize));
         if search.0.is_some() {
+            sys::log("bureau : WorkerW de premier niveau trouvé (ancienne méthode)");
             return search.0;
         }
 
         // Windows 11 24H2 et plus : le WorkerW est un enfant de Progman.
         if let Ok(w) = FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null()) {
+            sys::log("bureau : WorkerW enfant de Progman trouvé (Windows 11 récent)");
             return Some(w);
         }
+        sys::log("bureau : aucun WorkerW, repli sur Progman");
         Some(progman)
     }
 }
@@ -118,7 +131,7 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn new(monitor: Monitor, index: usize, controller: HWND, mute: bool) -> Result<Self> {
+    pub fn new(monitor: Monitor, index: usize, controller: HWND, mute: bool, mode: AttachMode) -> Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
             let hwnd = CreateWindowExW(
@@ -137,21 +150,34 @@ impl Wallpaper {
             )?;
 
             // On accroche la fenêtre derrière les icônes et on la replace en coordonnées locales.
-            if let Some(parent) = desktop_parent() {
-                let _ = SetParent(hwnd, Some(parent));
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, ((style & !WS_POPUP.0) | WS_CHILD.0) as isize);
-                let mut pt = [POINT { x: monitor.rect.left, y: monitor.rect.top }];
-                MapWindowPoints(None, Some(parent), &mut pt);
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_BOTTOM),
-                    pt[0].x,
-                    pt[0].y,
-                    monitor.rect.right - monitor.rect.left,
-                    monitor.rect.bottom - monitor.rect.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-                );
+            // Windows demande de passer le style en « enfant » AVANT SetParent.
+            match desktop_parent(mode) {
+                Some(parent) => {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, ((style & !WS_POPUP.0) | WS_CHILD.0) as isize);
+                    let _ = SetParent(hwnd, Some(parent));
+                    let mut pt = [POINT { x: monitor.rect.left, y: monitor.rect.top }];
+                    MapWindowPoints(None, Some(parent), &mut pt);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_BOTTOM),
+                        pt[0].x,
+                        pt[0].y,
+                        monitor.rect.right - monitor.rect.left,
+                        monitor.rect.bottom - monitor.rect.top,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                    );
+                    sys::log(&format!(
+                        "écran {} : fenêtre accrochée à « {} » en ({}, {})",
+                        monitor.name,
+                        class_of(parent),
+                        pt[0].x,
+                        pt[0].y
+                    ));
+                }
+                None => {
+                    sys::log("bureau introuvable : la fenêtre reste au premier plan");
+                }
             }
 
             let engine = create_engine(hwnd, controller, index, mute)?;
@@ -161,10 +187,24 @@ impl Wallpaper {
 
     pub fn play_file(&self, path: &Path) {
         unsafe {
-            // Media Foundation attend une URL : chemin local -> file:///...
-            let url = format!("file:///{}", path.to_string_lossy().replace('\\', "/"));
-            if self.engine.SetSource(&BSTR::from(url)).is_ok() {
-                let _ = self.engine.Play();
+            // Media Foundation accepte un chemin Windows tel quel (espaces et accents compris).
+            let name = path.to_string_lossy().to_string();
+            match self.engine.SetSource(&BSTR::from(name.as_str())) {
+                Ok(()) => {
+                    let _ = self.engine.Play();
+                    sys::log(&format!("lecture : {name}"));
+                }
+                Err(e) => sys::log(&format!("lecture impossible ({name}) : {e}")),
+            }
+        }
+    }
+
+    /// Code d'erreur détaillé du lecteur, pour le journal.
+    pub fn last_error(&self) -> String {
+        unsafe {
+            match self.engine.GetError() {
+                Ok(err) => format!("code {} / détail {:#x}", err.GetErrorCode(), match err.GetExtendedErrorCode() { Ok(()) => 0, Err(e) => e.code().0 }),
+                Err(_) => "inconnue".into(),
             }
         }
     }

@@ -12,15 +12,22 @@ pub fn is_video(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Vidéos d'un dossier (sans les sous-dossiers), triées par nom.
+/// Vidéos d'un dossier et de ses sous-dossiers (4 niveaux au plus), triées par chemin.
 pub fn scan(folder: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && is_video(p))
-        .collect();
+    fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < 4 {
+                    walk(&p, depth + 1, out);
+                }
+            } else if is_video(&p) {
+                out.push(p);
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(folder, 0, &mut v);
     v.sort();
     v
 }
@@ -110,6 +117,16 @@ mod tests {
         let found = scan(&dir);
         let names: Vec<_> = found.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(names, ["a.mkv", "b.mp4"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scan_goes_into_subfolders() {
+        let dir = std::env::temp_dir().join(format!("kinema-sub-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/b/deep.mp4"), b"").unwrap();
+        std::fs::write(dir.join("top.mp4"), b"").unwrap();
+        assert_eq!(scan(&dir).len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

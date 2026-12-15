@@ -7,9 +7,24 @@ use std::path::{Path, PathBuf};
 /// Intervalles proposés dans le menu (en minutes).
 pub const INTERVALS: [u32; 7] = [1, 5, 10, 15, 30, 60, 120];
 
+/// Façon d'accrocher la vidéo au bureau Windows (selon la version de Windows 11).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachMode {
+    /// Kinema choisit seul.
+    #[default]
+    Auto,
+    /// Fenêtre « WorkerW » derrière les icônes (Windows 10 et Windows 11 avant 24H2).
+    Workerw,
+    /// Directement dans « Progman », tout en bas (Windows 11 24H2 et plus).
+    Progman,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    /// Façon d'accrocher la vidéo au bureau (à changer si l'on ne voit rien).
+    pub attach_mode: AttachMode,
     /// Temps avant de passer à la vidéo suivante, en minutes.
     pub interval_minutes: u32,
     /// Vidéo muette (par défaut).
@@ -33,6 +48,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            attach_mode: AttachMode::Auto,
             interval_minutes: 10,
             mute: true,
             sync_screens: true,
@@ -84,6 +100,13 @@ mod tests {
         let c = Config::default();
         assert!(c.mute && c.sync_screens && c.pause_fullscreen && c.pause_battery && c.pause_locked);
         assert_eq!(c.interval_minutes, 10);
+    }
+
+    #[test]
+    fn attach_mode_is_read_from_text() {
+        let c: Config = serde_json::from_str(r#"{"attach_mode":"progman"}"#).unwrap();
+        assert_eq!(c.attach_mode, AttachMode::Progman);
+        assert_eq!(Config::default().attach_mode, AttachMode::Auto);
     }
 
     #[test]

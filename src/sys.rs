@@ -12,7 +12,8 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegSetValueExW,
 };
-use windows::Win32::UI::Shell::{
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_SHOWNORMAL};
+use windows::Win32::UI::Shell::{ShellExecuteW,
     FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, SIGDN_FILESYSPATH,
 };
@@ -26,6 +27,44 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn config_path() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("kinema").join("config.json")
+}
+
+/// `%APPDATA%\kinema\kinema.log`
+pub fn log_path() -> PathBuf {
+    config_path().with_file_name("kinema.log")
+}
+
+/// Ajoute une ligne au journal (repart de zéro au-delà de 200 Ko).
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let path = log_path();
+    if std::fs::metadata(&path).map(|m| m.len() > 200_000).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(
+            f,
+            "{:02}/{:02}/{} {:02}:{:02}:{:02}  {msg}",
+            t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute, t.wSecond
+        );
+    }
+}
+
+/// Fenêtre d'information (erreurs que l'utilisateur doit voir).
+pub fn message_box(owner: HWND, text: &str) {
+    let t = wide(text);
+    unsafe {
+        MessageBoxW(Some(owner), PCWSTR(t.as_ptr()), w!("Kinema"), MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+/// Ouvre le journal dans le Bloc-notes (ou l'éditeur par défaut).
+pub fn open_log() {
+    let p = wide(&log_path().to_string_lossy());
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
 }
 
 /// Une application est en plein écran (jeu, film, présentation).

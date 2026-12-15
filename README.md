@@ -15,6 +15,15 @@ Fond d'écran vidéo pour Windows 11, conçu pour consommer le moins possible de
 
 Formats : mp4, m4v, mov, wmv, avi, mkv (selon les codecs installés dans Windows ; H.264 / H.265 recommandés).
 
+## Installer
+
+1. Télécharge `kinema-vX.Y.Z-windows-x64.exe` dans la page **Releases** et lance-le.
+2. Windows affiche « Windows a protégé votre PC » (le fichier n'est pas signé) : clique sur **Informations complémentaires**, puis **Exécuter quand même**.
+3. Au premier lancement, choisis ton dossier de vidéos (les sous-dossiers sont lus aussi).
+4. Kinema vit dans la barre des tâches : si l'icône n'est pas visible, clique sur la flèche ^ près de l'horloge.
+
+Si rien ne s'affiche : clic droit sur l'icône, **Compatibilité du bureau**, essaie la méthode 1 puis la 2. **Ouvrir le journal** donne le détail (`%APPDATA%\kinema\kinema.log`).
+
 ## Compiler
 
 ```
@@ -25,4 +34,4 @@ Le binaire est `target/release/kinema.exe`. GitHub Actions le compile et l'enreg
 
 ## État
 
-Version 0.1 : première base. Les tests automatiques couvrent les réglages et le tirage aléatoire ; l'affichage derrière les icônes et la lecture vidéo doivent encore être validés sur un vrai PC Windows 11.
+Version 0.1.1 : journal de diagnostic, choix de la méthode d'accrochage au bureau, sous-dossiers, messages d'erreur visibles. Les tests automatiques couvrent les réglages et le tirage aléatoire ; l'affichage derrière les icônes et la lecture vidéo doivent encore être validés sur un vrai PC Windows 11.
