@@ -1,6 +1,6 @@
 //! Fenêtre de contrôle invisible : icône de la barre des tâches, menu, minuteurs et pauses automatiques.
 
-use crate::config::{Config, INTERVALS};
+use crate::config::{AttachMode, Config, INTERVALS};
 use crate::playlist::{self, Shuffler};
 use crate::sys;
 use crate::wallpaper::{self, Wallpaper, WM_VIDEO_ERROR, WM_VIDEO_READY};
@@ -35,6 +35,8 @@ const ID_PAUSE_BATT: usize = 106;
 const ID_PAUSE_LOCK: usize = 107;
 const ID_AUTOSTART: usize = 108;
 const ID_QUIT: usize = 109;
+const ID_LOG: usize = 110;
+const ID_ATTACH: usize = 120; // + 0 auto, 1 workerw, 2 progman
 const ID_INTERVAL: usize = 200; // + index dans INTERVALS
 const ID_SCREEN: usize = 300; // + numéro d'écran
 
@@ -48,6 +50,9 @@ struct App {
     manual_pause: bool,
     locked: bool,
     display_off: bool,
+    /// Erreurs de lecture consécutives (évite de tourner en boucle si aucune vidéo ne passe).
+    errors_in_a_row: u32,
+    warned_empty: bool,
 }
 
 impl App {
@@ -74,10 +79,15 @@ impl App {
         let mons = sys::monitors();
         self.shufflers = (0..mons.len().max(1)).map(|_| Shuffler::default()).collect();
         for (i, m) in mons.into_iter().enumerate() {
-            match Wallpaper::new(m, i, self.hwnd, self.cfg.mute) {
+            let name = m.name.clone();
+            match Wallpaper::new(m, i, self.hwnd, self.cfg.mute, self.cfg.attach_mode) {
                 Ok(w) => self.walls.push(w),
-                Err(_) => { /* un écran qui échoue ne bloque pas les autres */ }
+                // Un écran qui échoue ne bloque pas les autres.
+                Err(e) => sys::log(&format!("écran {name} : création impossible : {e}")),
             }
+        }
+        if self.walls.is_empty() {
+            sys::message_box(self.hwnd, "Kinema n'a pas pu créer la fenêtre de fond d'écran.\n\nOuvre le journal depuis l'icône (clic droit) pour en savoir plus.");
         }
         self.next_all();
     }
@@ -91,6 +101,8 @@ impl App {
                 for w in &self.walls {
                     w.play_file(&pick);
                 }
+            } else {
+                self.warn_no_video(self.cfg.folder.clone());
             }
         } else {
             for i in 0..self.walls.len() {
@@ -106,6 +118,21 @@ impl App {
         let files = playlist::scan(&folder);
         if let Some(pick) = self.shufflers[i].next(&files) {
             self.walls[i].play_file(&pick);
+        } else {
+            self.warn_no_video(Some(folder.to_string_lossy().to_string()));
+        }
+    }
+
+    /// Prévient une seule fois quand le dossier choisi ne contient aucune vidéo lisible.
+    fn warn_no_video(&mut self, folder: Option<String>) {
+        let msg = match &folder {
+            Some(f) => format!("Aucune vidéo trouvée dans :\n{f}\n\nFormats lus : mp4, m4v, mov, wmv, avi, mkv.\nLes sous-dossiers sont inclus. Choisis un autre dossier depuis l'icône de Kinema."),
+            None => "Aucun dossier de vidéos n'est choisi.\n\nClic droit sur l'icône de Kinema, puis « Dossier de vidéos… ».".to_string(),
+        };
+        sys::log(&msg.replace('\n', " "));
+        if !self.warned_empty {
+            self.warned_empty = true;
+            sys::message_box(self.hwnd, &msg);
         }
     }
 
@@ -127,6 +154,7 @@ impl App {
             None => self.cfg.folder = Some(path),
         }
         self.save();
+        self.warned_empty = false;
         self.next_all();
     }
 
@@ -170,6 +198,14 @@ impl App {
             let t = sys::wide("Pause automatique");
             let _ = AppendMenuW(menu, MF_POPUP, ap.0 as usize, PCWSTR(t.as_ptr()));
 
+            let at = CreatePopupMenu().unwrap_or_default();
+            add(at, MF_STRING | flag(self.cfg.attach_mode == AttachMode::Auto), ID_ATTACH, "Automatique");
+            add(at, MF_STRING | flag(self.cfg.attach_mode == AttachMode::Workerw), ID_ATTACH + 1, "Méthode 1 (WorkerW)");
+            add(at, MF_STRING | flag(self.cfg.attach_mode == AttachMode::Progman), ID_ATTACH + 2, "Méthode 2 (Progman)");
+            let t = sys::wide("Compatibilité du bureau (si rien ne s'affiche)");
+            let _ = AppendMenuW(menu, MF_POPUP, at.0 as usize, PCWSTR(t.as_ptr()));
+            add(menu, MF_STRING, ID_LOG, "Ouvrir le journal");
+
             add(menu, MF_STRING | flag(self.cfg.autostart), ID_AUTOSTART, "Lancer au démarrage de Windows");
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add(menu, MF_STRING, ID_QUIT, "Quitter");
@@ -210,6 +246,13 @@ impl App {
                 self.cfg.autostart = !self.cfg.autostart;
                 sys::set_autostart(self.cfg.autostart);
                 self.save();
+            }
+            ID_LOG => sys::open_log(),
+            n if (ID_ATTACH..ID_ATTACH + 3).contains(&n) => {
+                self.cfg.attach_mode = [AttachMode::Auto, AttachMode::Workerw, AttachMode::Progman][n - ID_ATTACH];
+                self.save();
+                sys::log(&format!("méthode d'accrochage : {:?}", self.cfg.attach_mode));
+                self.rebuild();
             }
             ID_QUIT => unsafe { let _ = DestroyWindow(self.hwnd); },
             n if (ID_INTERVAL..ID_INTERVAL + INTERVALS.len()).contains(&n) => {
@@ -257,6 +300,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             WM_VIDEO_READY => {
                 if let Some(app) = app_of(h) {
+                    app.errors_in_a_row = 0;
                     if let Some(wall) = app.walls.get(w.0) {
                         wall.fit_cover();
                     }
@@ -264,9 +308,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_VIDEO_ERROR => {
-                // Fichier illisible : on passe tout de suite à une autre vidéo de cet écran.
+                // Fichier illisible : on essaie une autre vidéo, mais pas à l'infini.
                 if let Some(app) = app_of(h) {
-                    if app.cfg.sync_screens { app.next_all() } else { app.next_one(w.0) }
+                    let why = app.walls.get(w.0).map(|x| x.last_error()).unwrap_or_default();
+                    sys::log(&format!("erreur de lecture, écran {} : {why}", w.0));
+                    app.errors_in_a_row += 1;
+                    if app.errors_in_a_row <= 5 {
+                        if app.cfg.sync_screens { app.next_all() } else { app.next_one(w.0) }
+                    } else if app.errors_in_a_row == 6 {
+                        sys::message_box(h, "Kinema n'arrive pas à lire les vidéos de ce dossier.\n\nEssaie des fichiers mp4 en H.264, ou ouvre le journal depuis l'icône pour voir le détail.");
+                    }
                 }
                 LRESULT(0)
             }
@@ -339,6 +390,7 @@ pub fn run() {
             WINDOW_EX_STYLE(0), class, w!("Kinema"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(hinst.into()), None,
         ) else { return };
 
+        sys::log(&format!("Kinema {} démarre", env!("CARGO_PKG_VERSION")));
         let cfg_path = sys::config_path();
         let cfg = Config::load(&cfg_path);
         let first_run = cfg.folder.is_none();
@@ -351,6 +403,8 @@ pub fn run() {
             manual_pause: false,
             locked: false,
             display_off: false,
+            errors_in_a_row: 0,
+            warned_empty: false,
         });
         let app = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
