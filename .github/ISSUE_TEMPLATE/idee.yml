@@ -1,0 +1,20 @@
+name: Proposer une idée
+description: Une fonction qui te manque ou un détail à améliorer.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version de Kinema
+      description: Elle est pré-remplie quand tu viens depuis Kinema (onglet Retours).
+  - type: textarea
+    id: idea
+    attributes:
+      label: Ton idée
+      description: Qu'aimerais-tu pouvoir faire ? Même en une phrase.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Pourquoi ça t'aiderait (facultatif)

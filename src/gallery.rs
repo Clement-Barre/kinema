@@ -4,6 +4,7 @@
 slint::include_modules!();
 
 use crate::config::{self, AttachMode, Config, INTERVALS, Source};
+use crate::feedback;
 use crate::state::PlayState;
 use crate::update::Available;
 use crate::playlist;
@@ -97,6 +98,22 @@ impl State {
         ui.set_library(ModelRc::new(VecModel::from(items)));
     }
 
+    fn refresh_playlists(&self, ui: &AppWindow) {
+        let items: Vec<PlaylistItem> = self
+            .cfg
+            .playlists
+            .iter()
+            .map(|p| PlaylistItem { name: p.name.clone().into(), count: p.videos.len() as i32 })
+            .collect();
+        ui.set_playlists(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Nom de la playlist ouverte dans la galerie.
+    fn selected_playlist(&self, ui: &AppWindow) -> Option<String> {
+        let i = ui.get_selected_pl();
+        (i >= 0).then(|| self.cfg.playlists.get(i as usize).map(|p| p.name.clone())).flatten()
+    }
+
     fn selected_path(&self, ui: &AppWindow) -> Option<String> {
         let i = ui.get_selected_lib();
         (i >= 0).then(|| self.cfg.library.get(i as usize).cloned()).flatten()
@@ -104,18 +121,27 @@ impl State {
 
     fn refresh_videos(&mut self, ui: &AppWindow) {
         let selected = self.selected_path(ui);
-        let mut files: Vec<String> = match &selected {
+        let playlist = self.selected_playlist(ui);
+        let mut files: Vec<String> = match (&selected, &playlist) {
+            (_, Some(name)) => self
+                .cfg
+                .playlist(name)
+                .map(|p| p.videos.iter().filter(|v| Path::new(v).is_file()).cloned().collect())
+                .unwrap_or_default(),
+            (selected, None) => match selected {
             Some(p) if Path::new(p).is_dir() => playlist::scan(Path::new(p)).into_iter().map(|f| f.to_string_lossy().to_string()).collect(),
             Some(p) => vec![p.clone()],
             None => playlist::library_files(&self.cfg).into_iter().map(|f| f.to_string_lossy().to_string()).collect(),
+            },
         };
         files.retain(|f| playlist::is_video(Path::new(f)));
 
-        ui.set_gallery_title(match &selected {
-            Some(p) => file_name(p).into(),
-            None => "Toutes les vidéos".into(),
+        ui.set_gallery_title(match (&selected, &playlist) {
+            (_, Some(name)) => name.as_str().into(),
+            (Some(p), None) => file_name(p).into(),
+            (None, None) => "Toutes les vidéos".into(),
         });
-        let is_folder = selected.as_deref().is_some_and(|p| Path::new(p).is_dir());
+        let is_folder = playlist.is_none() && selected.as_deref().is_some_and(|p| Path::new(p).is_dir());
         ui.set_selected_is_folder(is_folder);
 
         let batch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -163,8 +189,9 @@ impl State {
             Some(Source::Video(p)) => format!("{where_} · « {} » en boucle", self.cfg.display_name(p)),
             Some(Source::Folder(f)) => format!("{where_} · dossier « {} » en aléatoire, toutes les {every}", file_name(f)),
             Some(Source::Library) => format!("{where_} · toutes les vidéos en aléatoire, toutes les {every}"),
+            Some(Source::Playlist(n)) => format!("{where_} · playlist « {n} » en aléatoire, toutes les {every}"),
         };
-        let random = matches!(src, Some(Source::Folder(_) | Source::Library));
+        let random = matches!(src, Some(Source::Folder(_) | Source::Library | Source::Playlist(_)));
         if self.play_state.paused && src.is_some() {
             label.push_str(" · en pause");
         }
@@ -174,14 +201,16 @@ impl State {
         });
 
         // Bouton « lecture aléatoire » : pour le dossier choisi ou toute la bibliothèque, sauf s'il tourne déjà.
-        let candidate = match self.selected_path(ui) {
-            Some(p) if Path::new(&p).is_dir() => Some(Source::Folder(p)),
-            Some(_) => None,
-            None if !self.cfg.library.is_empty() => Some(Source::Library),
-            None => None,
+        let candidate = match (self.selected_playlist(ui), self.selected_path(ui)) {
+            (Some(n), _) => Some(Source::Playlist(n)),
+            (None, Some(p)) if Path::new(&p).is_dir() => Some(Source::Folder(p)),
+            (None, Some(_)) => None,
+            (None, None) if !self.cfg.library.is_empty() => Some(Source::Library),
+            (None, None) => None,
         };
         ui.set_random_label(match &candidate {
             Some(c) if src == Some(c) => "".into(),
+            Some(Source::Playlist(_)) => "Lecture aléatoire de cette playlist".into(),
             Some(Source::Folder(_)) => "Lecture aléatoire de ce dossier".into(),
             Some(_) => "Lecture aléatoire de toutes les vidéos".into(),
             None => "".into(),
@@ -389,6 +418,7 @@ pub fn run() {
         ui.set_update_status("".into());
         st.load_settings_into(&ui);
         st.refresh_library(&ui);
+        st.refresh_playlists(&ui);
     }
     state.borrow_mut().refresh_videos(&ui);
 
@@ -417,9 +447,76 @@ pub fn run() {
     ui.on_select_lib(|i| {
         with_state(|st, ui| {
             ui.set_selected_lib(i);
+            ui.set_selected_pl(-1);
             st.refresh_videos(ui);
         })
     });
+    ui.on_select_pl(|i| {
+        with_state(|st, ui| {
+            ui.set_selected_lib(-1);
+            ui.set_selected_pl(i);
+            st.refresh_videos(ui);
+        })
+    });
+    ui.on_delete_pl(|i| {
+        with_state(|st, ui| {
+            let Some(name) = st.cfg.playlists.get(i as usize).map(|p| p.name.clone()) else { return };
+            st.cfg.delete_playlist(&name);
+            st.save();
+            ui.set_selected_pl(-1);
+            st.refresh_playlists(ui);
+            st.refresh_videos(ui);
+        })
+    });
+    ui.on_pl_confirm(|| {
+        with_state(|st, ui| {
+            let text = ui.get_pl_text().to_string();
+            let error = |ui: &AppWindow| ui.set_pl_error("Ce nom est vide ou déjà utilisé par une autre playlist.".into());
+            match ui.get_pl_mode() {
+                2 => {
+                    let Some(old) = st.selected_playlist(ui) else { return };
+                    if !st.cfg.rename_playlist(&old, &text) {
+                        return error(ui);
+                    }
+                }
+                mode => {
+                    let Some(name) = st.cfg.create_playlist(&text) else { return error(ui) };
+                    if mode == 0 {
+                        st.cfg.add_to_playlist(&name, &ui.get_pl_path());
+                    } else if let Some(i) = st.cfg.playlists.iter().position(|p| p.name == name) {
+                        ui.set_selected_lib(-1);
+                        ui.set_selected_pl(i as i32);
+                    }
+                }
+            }
+            ui.set_pl_error("".into());
+            ui.set_pl_open(false);
+            st.save();
+            st.refresh_playlists(ui);
+            st.refresh_videos(ui);
+        })
+    });
+    ui.on_pl_add(|i| {
+        with_state(|st, ui| {
+            if let Some(name) = st.cfg.playlists.get(i as usize).map(|p| p.name.clone()) {
+                st.cfg.add_to_playlist(&name, &ui.get_pl_path());
+                st.save();
+                ui.set_pl_open(false);
+                st.refresh_playlists(ui);
+            }
+        })
+    });
+    ui.on_pl_remove(|path| {
+        with_state(|st, ui| {
+            if let Some(name) = st.selected_playlist(ui) {
+                st.cfg.remove_from_playlist(&name, &path);
+                st.save();
+                st.refresh_playlists(ui);
+                st.refresh_videos(ui);
+            }
+        })
+    });
+    ui.on_open_feedback(|kind| sys::open_path(&feedback::url(kind, env!("CARGO_PKG_VERSION"))));
     ui.on_apply_video(|path| {
         with_state(|st, ui| {
             let target = st.target(ui);

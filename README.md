@@ -44,6 +44,16 @@ Au survol d'une miniature :
 - le **crayon** renomme la vidéo (seul le nom affiché dans Kinema change, jamais le fichier) ;
 - l'**œil** l'exclut de la lecture aléatoire (elle reste dans la galerie et peut toujours être choisie à la main).
 
+### Playlists
+
+Une playlist regroupe des vidéos d'un même thème (Planètes, Jeux, Nature…) pour les lire en aléatoire.
+
+1. Clique sur **Nouvelle playlist** en bas à gauche et donne-lui un nom.
+2. Dans la galerie, survole une miniature et clique sur le bouton **liste avec un +** pour l'ajouter à une playlist (tu peux aussi en créer une à ce moment-là). Une vidéo peut être dans plusieurs playlists.
+3. Ouvre la playlist dans la colonne de gauche, puis clique sur **Lecture aléatoire de cette playlist**.
+
+Dans une playlist, le bouton de chaque miniature retire la vidéo de la playlist (le fichier n'est jamais touché). **Renommer** et **Supprimer** sont en haut de la galerie. Une vidéo exclue de l'aléatoire (œil) reste ignorée dans les playlists, et une vidéo déplacée ou supprimée sur le disque est simplement sautée.
+
 ## Réglages
 
 - **Écrans** : même fond sur tous les écrans, ou un fond par écran.
@@ -62,7 +72,13 @@ Kinema cherche une nouvelle version une fois par jour, en silence, à partir de 
 **Paramètres Windows > Applications > Applications installées > Kinema > Désinstaller.**
 Tes réglages restent dans `%APPDATA%\kinema` ; supprime ce dossier pour repartir de zéro.
 
-## Un problème ?
+## Un problème, une idée ?
+
+Dans Kinema, l'onglet **Retours** ouvre GitHub avec le bon formulaire : *Signaler un problème*, *Proposer une idée*, ou voir ce que les autres ont déjà écrit. Il faut un compte GitHub gratuit. Kinema n'envoie rien tout seul : seul le numéro de version est pré-rempli.
+
+Tu peux aussi ouvrir directement une [issue](https://github.com/Clement-Barre/kinema/issues/new/choose).
+
+### Dépannage rapide
 
 | Symptôme | Piste |
 |---|---|
@@ -72,7 +88,7 @@ Tes réglages restent dans `%APPDATA%\kinema` ; supprime ce dossier pour reparti
 | La recherche de mise à jour échoue | Vérifie ta connexion. Sinon, télécharge l'installeur sur la page Releases et lance-le par-dessus. |
 | Les icônes du bureau ont disparu ou sont devant la vidéo | Quitte puis relance Kinema. Si le problème persiste, ouvre une *issue* avec le journal. |
 
-Le journal est dans `%APPDATA%\kinema\kinema.log`. Pour signaler un bug, ouvre une [issue](https://github.com/Clement-Barre/kinema/issues) en joignant ce fichier (il ne contient que des noms de vidéos et des messages techniques, relis-le avant de l'envoyer).
+Le journal est dans `%APPDATA%\kinema\kinema.log` (bouton « Ouvrir le journal » dans l'onglet Retours). Pour signaler un bug, joins-le à ton retour : il ne contient que des noms de vidéos et des messages techniques, mais les retours sont publics, relis-le avant de l'envoyer.
 
 ## Comment c'est fait
 
