@@ -1,0 +1,33 @@
+name: Signaler un problème
+description: Kinema ne fait pas ce qu'il devrait.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci de prendre le temps de le signaler. Les retours sont publics : relis le journal avant de le joindre.
+  - type: input
+    id: version
+    attributes:
+      label: Version de Kinema
+      description: Elle est pré-remplie quand tu viens depuis Kinema (onglet Retours).
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version de Windows
+      description: "Par exemple : Windows 11 24H2, portable ou fixe, un ou plusieurs écrans."
+  - type: textarea
+    id: what
+    attributes:
+      label: Ce qui s'est passé
+      description: Qu'est-ce que tu as fait, qu'est-ce que tu attendais, qu'est-ce que tu as vu à la place ?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Journal de Kinema (facultatif)
+      description: Dans Kinema, onglet Retours > « Ouvrir le journal », puis colle ici les dernières lignes (`%APPDATA%\kinema\kinema.log`).
+      render: text

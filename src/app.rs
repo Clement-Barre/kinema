@@ -133,13 +133,14 @@ impl App {
                     }
                     Some(p.clone())
                 }
-                Source::Folder(_) | Source::Library => {
+                Source::Folder(_) | Source::Library | Source::Playlist(_) => {
                     let shared = self.cfg.sync_screens;
                     if shared && sync_pick.is_some() {
                         sync_pick.clone()
                     } else {
                         let base = match &src {
                             Source::Folder(f) => f.clone(),
+                            Source::Playlist(n) => format!("*playlist*{n}"),
                             _ => "*bibliothèque*".to_string(),
                         };
                         let key = if shared { base.clone() } else { format!("{base}|{screen}") };

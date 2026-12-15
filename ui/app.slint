@@ -9,6 +9,11 @@ export struct LibItem {
     count: int,
 }
 
+export struct PlaylistItem {
+    name: string,
+    count: int,
+}
+
 export struct VideoCard {
     path: string,
     name: string,
@@ -143,7 +148,10 @@ component Card inherits Rectangle {
     callback clicked();
     callback rename();
     callback toggle-hidden();
-    property <bool> hover: ta.has-hover || b1.has-hover || b2.has-hover;
+    callback playlist-action();
+    /// Vrai dans une playlist : le bouton retire la vidéo ; sinon il l'ajoute à une playlist.
+    in property <bool> in-pl: false;
+    property <bool> hover: ta.has-hover || b1.has-hover || b2.has-hover || b3.has-hover;
     border-radius: Theme.radius;
     background: hover ? Theme.card-hover : Theme.card;
     border-width: data.playing ? 3px : 1px;
@@ -214,6 +222,16 @@ component Card inherits Rectangle {
         height: 30px;
         if root.hover: IconButton { icon: @image-url("icons/pencil.svg"); clicked => { root.rename(); } }
     }
+    b3 := TouchArea {
+        x: root.width - 112px;
+        y: 8px;
+        width: 30px;
+        height: 30px;
+        if root.hover: IconButton {
+            icon: root.in-pl ? @image-url("icons/close.svg") : @image-url("icons/playlist-add.svg");
+            clicked => { root.playlist-action(); }
+        }
+    }
     b2 := TouchArea {
         x: root.width - 40px;
         y: 8px;
@@ -277,6 +295,16 @@ export component AppWindow inherits Window {
     in property <bool> is-random;
     in property <string> random-label;
 
+    // Playlists
+    in property <[PlaylistItem]> playlists;
+    in-out property <int> selected-pl: -1;
+    in-out property <bool> pl-open;
+    /// 0 : ajouter une vidéo à une playlist (liste + création), 1 : nouvelle playlist, 2 : renommer.
+    in-out property <int> pl-mode;
+    in-out property <string> pl-path;
+    in-out property <string> pl-text;
+    in-out property <string> pl-error;
+
     // Écrans
     in property <[string]> screens;
     in-out property <int> screen-index: 0;
@@ -321,6 +349,12 @@ export component AppWindow inherits Window {
     callback sync-changed(bool);
     callback settings-changed();
     callback open-log();
+    callback select-pl(int);
+    callback delete-pl(int);
+    callback pl-confirm();
+    callback pl-add(int);
+    callback pl-remove(string);
+    callback open-feedback(int);
 
     HorizontalLayout {
         // ---------- Barre latérale ----------
@@ -342,13 +376,14 @@ export component AppWindow inherits Window {
                 }
                 NavItem { icon: @image-url("icons/grid.svg"); text: "Galerie"; selected: root.page == 0; clicked => { root.page = 0; } }
                 NavItem { icon: @image-url("icons/gear.svg"); text: "Réglages"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: @image-url("icons/chat.svg"); text: "Retours"; selected: root.page == 2; clicked => { root.page = 2; } }
 
                 Rectangle { height: 14px; }
                 Text { text: "BIBLIOTHÈQUE"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
                 NavItem {
                     icon: @image-url("icons/star.svg");
                     text: "Toutes les vidéos";
-                    selected: root.page == 0 && root.selected-lib == -1;
+                    selected: root.page == 0 && root.selected-lib == -1 && root.selected-pl == -1;
                     clicked => { root.page = 0; root.select-lib(-1); }
                 }
                 ScrollView {
@@ -371,12 +406,39 @@ export component AppWindow inherits Window {
                             font-size: 12px;
                             wrap: word-wrap;
                         }
+                        Rectangle { height: 10px; }
+                        Text { text: "PLAYLISTS"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                        for pl[i] in root.playlists: NavItem {
+                            icon: @image-url("icons/list.svg");
+                            text: pl.name;
+                            detail: pl.count;
+                            selected: root.page == 0 && root.selected-pl == i;
+                            removable: true;
+                            clicked => { root.page = 0; root.select-pl(i); }
+                            remove => { root.delete-pl(i); }
+                        }
+                        if root.playlists.length == 0: Text {
+                            text: "Regroupe des vidéos d'un même thème pour les lire en aléatoire.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     Pill { text: "Dossier"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-folder(); } }
                     Pill { text: "Vidéo"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-video(); } }
+                }
+                Pill {
+                    text: "Nouvelle playlist";
+                    icon: @image-url("icons/list.svg");
+                    clicked => {
+                        root.pl-mode = 1;
+                        root.pl-path = "";
+                        root.pl-text = "";
+                        root.pl-open = true;
+                    }
                 }
             }
         }
@@ -398,6 +460,17 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end;
                     spacing: 12px;
+                    if root.selected-pl >= 0: Pill {
+                        text: "Renommer";
+                        icon: @image-url("icons/pencil.svg");
+                        clicked => {
+                            root.pl-mode = 2;
+                            root.pl-path = "";
+                            root.pl-text = root.gallery-title;
+                            root.pl-open = true;
+                        }
+                    }
+                    if root.selected-pl >= 0: Pill { text: "Supprimer"; icon: @image-url("icons/close.svg"); clicked => { root.delete-pl(root.selected-pl); } }
                     if !root.sync-screens: Text { text: "Écran :"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                     if !root.sync-screens: ComboBox {
                         width: 230px;
@@ -489,14 +562,17 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Image { source: @image-url("../assets/icon-256.png"); width: 96px; height: 96px; opacity: 0.9; }
                 }
-                Text { text: "Aucune vidéo ici pour l'instant"; color: Theme.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: root.selected-pl >= 0 ? "Cette playlist est vide" : "Aucune vidéo ici pour l'instant"; color: Theme.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
                 Text {
-                    text: "Ajoute un dossier ou une vidéo avec les boutons en bas à gauche.\nFormats : mp4, m4v, mov, wmv, avi, mkv.";
+                    text: root.selected-pl >= 0
+                        ? "Va dans la galerie, survole une miniature et clique sur le bouton liste pour l'ajouter ici."
+                        : "Ajoute un dossier ou une vidéo avec les boutons en bas à gauche.\nFormats : mp4, m4v, mov, wmv, avi, mkv.";
                     color: Theme.muted;
                     font-size: 13px;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
-                HorizontalLayout {
+                if root.selected-pl < 0: HorizontalLayout {
                     alignment: center;
                     spacing: 10px;
                     Pill { text: "Ajouter un dossier"; icon: @image-url("icons/plus.svg"); primary: true; clicked => { root.add-folder(); } }
@@ -516,6 +592,17 @@ export component AppWindow inherits Window {
                     width: grid.card-w;
                     height: grid.card-h;
                     data: v;
+                    in-pl: root.selected-pl >= 0;
+                    playlist-action => {
+                        if root.selected-pl >= 0 {
+                            root.pl-remove(v.path);
+                        } else {
+                            root.pl-mode = 0;
+                            root.pl-path = v.path;
+                            root.pl-text = "";
+                            root.pl-open = true;
+                        }
+                    }
                     clicked => { root.apply-video(v.path); }
                     rename => {
                         root.rename-path = v.path;
@@ -523,6 +610,56 @@ export component AppWindow inherits Window {
                         root.rename-open = true;
                     }
                     toggle-hidden => { root.toggle-hidden(v.path); }
+                }
+            }
+        }
+
+        // ---------- Retours ----------
+        if root.page == 2: ScrollView {
+            horizontal-stretch: 1;
+            preferred-width: 2000px;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                alignment: start;
+                Text { text: "Retours"; color: Theme.text; font-size: 24px; font-weight: 800; }
+                Text {
+                    text: "Un bug, une idée, une question ? Dis-le-nous : c'est ce qui fait avancer Kinema.";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Section {
+                    title: "Signaler un problème";
+                    subtitle: "Décris ce qui s'est passé. Si possible, joins le journal de Kinema (bouton ci-dessous) : il aide beaucoup à comprendre.";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Pill { text: "Signaler un problème"; icon: @image-url("icons/chat.svg"); primary: true; clicked => { root.open-feedback(0); } }
+                        Pill { text: "Ouvrir le journal"; clicked => { root.open-log(); } }
+                    }
+                }
+                Section {
+                    title: "Proposer une idée";
+                    subtitle: "Une fonction qui te manque, un détail à améliorer : écris-le, même en une phrase.";
+                    HorizontalLayout {
+                        alignment: start;
+                        Pill { text: "Proposer une idée"; icon: @image-url("icons/star.svg"); clicked => { root.open-feedback(1); } }
+                    }
+                }
+                Section {
+                    title: "Voir les retours des autres";
+                    subtitle: "Avant d'écrire, regarde si quelqu'un l'a déjà signalé : tu peux ajouter un commentaire ou un pouce levé.";
+                    HorizontalLayout {
+                        alignment: start;
+                        Pill { text: "Voir les retours"; icon: @image-url("icons/list.svg"); clicked => { root.open-feedback(2); } }
+                    }
+                }
+                Text {
+                    text: "Ces boutons ouvrent GitHub dans ton navigateur (un compte GitHub gratuit est nécessaire). Kinema n'envoie rien tout seul : seul le numéro de version est pré-rempli, le reste, c'est toi qui l'écris. Les retours sont publics : pense à relire le journal avant de le joindre.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -637,6 +774,65 @@ export component AppWindow inherits Window {
                 }
 
                 Text { text: "Kinema " + root.version + " · licence MIT"; color: Theme.muted; font-size: 11px; }
+            }
+        }
+    }
+
+    // ---------- Fenêtre « Playlist » ----------
+    if root.pl-open: Rectangle {
+        background: #000000a0;
+        TouchArea { }
+        Rectangle {
+            width: 440px;
+            height: pdlg.preferred-height;
+            background: Theme.card;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.line;
+            pdlg := VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text {
+                    text: root.pl-mode == 0 ? "Ajouter à une playlist" : (root.pl-mode == 1 ? "Nouvelle playlist" : "Renommer la playlist");
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 800;
+                }
+                if root.pl-mode == 0 && root.playlists.length > 0: ScrollView {
+                    height: min(root.playlists.length * 40px, 160px);
+                    VerticalLayout {
+                        spacing: 4px;
+                        for pl[i] in root.playlists: NavItem {
+                            icon: @image-url("icons/list.svg");
+                            text: pl.name;
+                            detail: pl.count;
+                            clicked => { root.pl-add(i); }
+                        }
+                    }
+                }
+                Text {
+                    text: root.pl-mode == 0 ? "Ou crée une nouvelle playlist avec cette vidéo :" : "Donne un nom au thème (ex. Planètes, Jeux, Nature).";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                LineEdit {
+                    text <=> root.pl-text;
+                    placeholder-text: "Nom de la playlist";
+                    init => { self.focus(); self.select-all(); }
+                    accepted => { root.pl-confirm(); }
+                }
+                if root.pl-error != "": Text { text: root.pl-error; color: #f0a0b0; font-size: 12px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Pill { text: "Annuler"; clicked => { root.pl-error = ""; root.pl-open = false; } }
+                    Pill {
+                        text: root.pl-mode == 2 ? "Enregistrer" : (root.pl-mode == 0 ? "Créer et ajouter" : "Créer");
+                        primary: true;
+                        clicked => { root.pl-confirm(); }
+                    }
+                }
             }
         }
     }
