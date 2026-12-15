@@ -273,6 +273,8 @@ impl State {
         ui.set_pause_fullscreen(c.pause_fullscreen);
         ui.set_pause_battery(c.pause_battery);
         ui.set_pause_locked(c.pause_locked);
+        ui.set_pause_covered(c.pause_covered);
+        ui.set_limit_fps(c.limit_fps);
         ui.set_autostart(sys::autostart_enabled());
         ui.set_check_updates(c.check_updates);
         ui.set_attach_index(match c.attach_mode {
@@ -596,6 +598,8 @@ pub fn run() {
             c.pause_fullscreen = ui.get_pause_fullscreen();
             c.pause_battery = ui.get_pause_battery();
             c.pause_locked = ui.get_pause_locked();
+            c.pause_covered = ui.get_pause_covered();
+            c.limit_fps = ui.get_limit_fps();
             c.check_updates = ui.get_check_updates();
             c.attach_mode = match ui.get_attach_index() {
                 1 => AttachMode::Workerw,
