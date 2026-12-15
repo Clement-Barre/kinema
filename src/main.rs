@@ -6,13 +6,23 @@ mod playlist;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod gallery;
+#[cfg(windows)]
+mod render;
+#[cfg(windows)]
 mod sys;
 #[cfg(windows)]
 mod wallpaper;
 
+/// `kinema.exe --engine` : le moteur seul (fond d'écran + icône près de l'horloge).
+/// `kinema.exe` : ouvre la galerie, et démarre le moteur s'il ne tourne pas encore.
 #[cfg(windows)]
 fn main() {
-    app::run();
+    if std::env::args().any(|a| a == "--engine") {
+        app::run();
+    } else {
+        gallery::run();
+    }
 }
 
 #[cfg(not(windows))]

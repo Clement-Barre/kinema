@@ -1,0 +1,506 @@
+// Galerie de Kinema : bibliothèque à gauche, miniatures au centre, réglages sur une seconde page.
+
+import { ComboBox, Switch, ScrollView } from "std-widgets.slint";
+
+export struct LibItem {
+    path: string,
+    name: string,
+    is-folder: bool,
+    count: int,
+}
+
+export struct VideoCard {
+    path: string,
+    name: string,
+    thumb: image,
+    has-thumb: bool,
+    active: bool,
+}
+
+global Theme {
+    out property <color> bg: #0e0f1a;
+    out property <color> side: #141527;
+    out property <color> card: #1b1d33;
+    out property <color> card-hover: #24274a;
+    out property <color> line: #2a2d4d;
+    out property <color> text: #eceefb;
+    out property <color> muted: #9a9cb8;
+    out property <color> violet: #7c3aed;
+    out property <color> cyan: #06b6d4;
+    out property <brush> accent: @linear-gradient(135deg, #7c3aed 0%, #06b6d4 100%);
+    out property <length> radius: 12px;
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    min-width: row.preferred-width + 28px;
+    border-radius: 18px;
+    background: !enabled ? Theme.card : primary ? Theme.accent : (ta.has-hover ? Theme.card-hover : Theme.card);
+    border-width: primary ? 0 : 1px;
+    border-color: Theme.line;
+    opacity: enabled ? 1 : 0.5;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            colorize: Theme.text;
+            width: 15px;
+            height: 15px;
+            y: (root.height - 15px) / 2;
+        }
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> selected;
+    in property <bool> removable: false;
+    callback clicked();
+    callback remove();
+    height: 40px;
+    border-radius: 10px;
+    background: selected ? #2b2560 : (ta.has-hover ? #1d1f38 : transparent);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 10px;
+        Image {
+            source: root.icon;
+            colorize: selected ? #c4b5fd : Theme.muted;
+            width: 16px;
+            height: 16px;
+            y: (root.height - 16px) / 2;
+        }
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text { text: root.detail; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+        if root.removable && (ta.has-hover || x-ta.has-hover): Rectangle {
+            width: 22px;
+            border-radius: 6px;
+            background: x-ta.has-hover ? #3b1f3a : transparent;
+            Image { source: @image-url("icons/close.svg"); colorize: #f0a0b0; width: 12px; height: 12px; }
+        }
+    }
+    x-ta := TouchArea {
+        x: parent.width - 30px;
+        width: 22px;
+        enabled: root.removable;
+        mouse-cursor: pointer;
+        clicked => { root.remove(); }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <VideoCard> data;
+    callback clicked();
+    border-radius: Theme.radius;
+    background: ta.has-hover ? Theme.card-hover : Theme.card;
+    border-width: data.active ? 3px : 1px;
+    border-color: data.active ? Theme.cyan : (ta.has-hover ? #4b4f86 : Theme.line);
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: root.width * 9 / 16;
+            background: @linear-gradient(135deg, #2b2560 0%, #123a4a 100%);
+            if data.has-thumb: Image {
+                width: parent.width;
+                height: parent.height;
+                source: data.thumb;
+                image-fit: cover;
+            }
+            if !data.has-thumb: Image { source: @image-url("icons/film.svg"); colorize: Theme.muted; width: 34px; height: 34px; }
+            if ta.has-hover && !data.active: Rectangle {
+                background: #0e0f1a99;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Image { source: @image-url("icons/next.svg"); colorize: white; width: 16px; height: 16px; y: (parent.height - 16px) / 2; }
+                    Text { text: "Appliquer"; color: white; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                }
+            }
+            if data.active: Rectangle {
+                x: 8px;
+                y: 8px;
+                width: badge.preferred-width + 16px;
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.accent;
+                badge := Text { text: "En fond"; color: white; font-size: 11px; font-weight: 700; }
+            }
+        }
+        Rectangle {
+            height: 38px;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                text: data.name;
+                color: Theme.text;
+                font-size: 12px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    background: Theme.card;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; }
+        if root.subtitle != "": Text { text: root.subtitle; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        @children
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Text { text: root.label; color: Theme.text; font-size: 13px; }
+        if root.hint != "": Text { text: root.hint; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+    }
+    @children
+}
+
+export component AppWindow inherits Window {
+    title: "Kinema";
+    icon: @image-url("../assets/icon-64.png");
+    preferred-width: 1180px;
+    preferred-height: 740px;
+    min-width: 860px;
+    min-height: 540px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI";
+
+    // Bibliothèque et galerie
+    in property <[LibItem]> library;
+    in property <[VideoCard]> videos;
+    in-out property <int> selected-lib: -1;
+    in property <string> gallery-title: "Toutes les vidéos";
+    in property <bool> selected-is-folder;
+    in property <string> current-label;
+    in property <bool> has-source;
+
+    // Écrans
+    in property <[string]> screens;
+    in-out property <int> screen-index: 0;
+    in-out property <bool> sync-screens: true;
+
+    // Réglages
+    in property <[string]> intervals;
+    in-out property <int> interval-index;
+    in-out property <bool> sound;
+    in-out property <bool> pause-fullscreen;
+    in-out property <bool> pause-battery;
+    in-out property <bool> pause-locked;
+    in-out property <bool> autostart;
+    in-out property <int> attach-index;
+    in property <string> version;
+
+    in-out property <int> page: 0;
+
+    callback add-folder();
+    callback add-video();
+    callback remove-lib(int);
+    callback select-lib(int);
+    callback apply-video(string);
+    callback apply-folder();
+    callback clear-source();
+    callback next-video();
+    callback screen-changed(int);
+    callback sync-changed(bool);
+    callback settings-changed();
+    callback open-log();
+
+    HorizontalLayout {
+        // ---------- Barre latérale ----------
+        Rectangle {
+            width: 260px;
+            background: Theme.side;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    padding-bottom: 14px;
+                    Image { source: @image-url("../assets/icon-64.png"); width: 34px; height: 34px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Kinema"; color: Theme.text; font-size: 18px; font-weight: 800; }
+                        Text { text: "Fonds d'écran vidéo"; color: Theme.muted; font-size: 11px; }
+                    }
+                }
+                NavItem { icon: @image-url("icons/grid.svg"); text: "Galerie"; selected: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { icon: @image-url("icons/gear.svg"); text: "Réglages"; selected: root.page == 1; clicked => { root.page = 1; } }
+
+                Rectangle { height: 14px; }
+                Text { text: "BIBLIOTHÈQUE"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                NavItem {
+                    icon: @image-url("icons/star.svg");
+                    text: "Toutes les vidéos";
+                    selected: root.page == 0 && root.selected-lib == -1;
+                    clicked => { root.page = 0; root.select-lib(-1); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 4px;
+                        for item[i] in root.library: NavItem {
+                            icon: item.is-folder ? @image-url("icons/folder.svg") : @image-url("icons/film.svg");
+                            text: item.name;
+                            detail: item.is-folder ? item.count : "";
+                            selected: root.page == 0 && root.selected-lib == i;
+                            removable: true;
+                            clicked => { root.page = 0; root.select-lib(i); }
+                            remove => { root.remove-lib(i); }
+                        }
+                        if root.library.length == 0: Text {
+                            text: "Ajoute un dossier ou une vidéo.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Pill { text: "Dossier"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-folder(); } }
+                    Pill { text: "Vidéo"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-video(); } }
+                }
+            }
+        }
+
+        // ---------- Galerie ----------
+        if root.page == 0: VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 560px;
+            preferred-width: 2000px;
+            padding: 24px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: root.gallery-title; color: Theme.text; font-size: 24px; font-weight: 800; overflow: elide; }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 12px;
+                    Switch {
+                        text: "Même fond sur tous les écrans";
+                        checked <=> root.sync-screens;
+                        toggled => { root.sync-changed(self.checked); }
+                    }
+                    if !root.sync-screens: ComboBox {
+                        width: 230px;
+                        model: root.screens;
+                        current-index <=> root.screen-index;
+                        selected => { root.screen-changed(self.current-index); }
+                    }
+                }
+            }
+            // Bandeau : fond actuel + actions
+            Rectangle {
+                height: 56px;
+                border-radius: Theme.radius;
+                background: #171932;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: (parent.height - 10px) / 2;
+                        border-radius: 5px;
+                        background: root.has-source ? #22c55e : #64748b;
+                    }
+                    Text {
+                        text: root.current-label;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if root.selected-is-folder: Pill { text: "Lecture aléatoire de ce dossier"; icon: @image-url("icons/shuffle.svg"); primary: true; clicked => { root.apply-folder(); } }
+                            if root.has-source: Pill { text: "Suivante"; icon: @image-url("icons/next.svg"); clicked => { root.next-video(); } }
+                            if root.has-source: Pill { text: "Retirer"; clicked => { root.clear-source(); } }
+                        }
+                    }
+                }
+            }
+            // Grille de miniatures
+            if root.videos.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image { source: @image-url("../assets/icon-256.png"); width: 96px; height: 96px; opacity: 0.9; }
+                }
+                Text { text: "Aucune vidéo ici pour l'instant"; color: Theme.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+                Text {
+                    text: "Ajoute un dossier ou une vidéo avec les boutons en bas à gauche.\nFormats : mp4, m4v, mov, wmv, avi, mkv.";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    Pill { text: "Ajouter un dossier"; icon: @image-url("icons/plus.svg"); primary: true; clicked => { root.add-folder(); } }
+                    Pill { text: "Ajouter une vidéo"; icon: @image-url("icons/plus.svg"); clicked => { root.add-video(); } }
+                }
+            }
+            if root.videos.length > 0: grid := Flickable {
+                vertical-stretch: 1;
+                property <length> gap: 16px;
+                property <int> cols: max(1, floor((self.width + gap) / (230px + gap)));
+                property <length> card-w: (self.width - (cols - 1) * gap) / cols;
+                property <length> card-h: card-w * 9 / 16 + 38px;
+                content-height: ceil(root.videos.length / cols) * (card-h + gap) + 8px;
+                for v[i] in root.videos: Card {
+                    x: mod(i, grid.cols) * (grid.card-w + grid.gap);
+                    y: floor(i / grid.cols) * (grid.card-h + grid.gap);
+                    width: grid.card-w;
+                    height: grid.card-h;
+                    data: v;
+                    clicked => { root.apply-video(v.path); }
+                }
+            }
+        }
+
+        // ---------- Réglages ----------
+        if root.page == 1: ScrollView {
+            horizontal-stretch: 1;
+            preferred-width: 2000px;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                alignment: start;
+                Text { text: "Réglages"; color: Theme.text; font-size: 24px; font-weight: 800; }
+
+                Section {
+                    title: "Lecture";
+                    Row {
+                        label: "Changer de vidéo toutes les";
+                        hint: "Pour les dossiers en lecture aléatoire.";
+                        ComboBox {
+                            width: 160px;
+                            model: root.intervals;
+                            current-index <=> root.interval-index;
+                            selected => { root.settings-changed(); }
+                        }
+                    }
+                    Row {
+                        label: "Son des vidéos";
+                        hint: "Coupé par défaut.";
+                        Switch { checked <=> root.sound; toggled => { root.settings-changed(); } }
+                    }
+                }
+
+                Section {
+                    title: "Économies d'énergie";
+                    subtitle: "La vidéo se met en pause toute seule et ne consomme alors presque rien.";
+                    Row {
+                        label: "Une application est en plein écran";
+                        hint: "Jeu, film, présentation.";
+                        Switch { checked <=> root.pause-fullscreen; toggled => { root.settings-changed(); } }
+                    }
+                    Row {
+                        label: "Le PC est sur batterie";
+                        Switch { checked <=> root.pause-battery; toggled => { root.settings-changed(); } }
+                    }
+                    Row {
+                        label: "Session verrouillée ou écran éteint";
+                        Switch { checked <=> root.pause-locked; toggled => { root.settings-changed(); } }
+                    }
+                }
+
+                Section {
+                    title: "Démarrage";
+                    Row {
+                        label: "Lancer Kinema avec Windows";
+                        hint: "Le fond vidéo revient tout seul à chaque démarrage.";
+                        Switch { checked <=> root.autostart; toggled => { root.settings-changed(); } }
+                    }
+                }
+
+                Section {
+                    title: "Dépannage";
+                    Row {
+                        label: "Compatibilité du bureau";
+                        hint: "Si la vidéo ne s'affiche pas derrière les icônes, essaie la méthode 1 puis la 2.";
+                        ComboBox {
+                            width: 200px;
+                            model: ["Automatique", "Méthode 1 (WorkerW)", "Méthode 2 (Progman)"];
+                            current-index <=> root.attach-index;
+                            selected => { root.settings-changed(); }
+                        }
+                    }
+                    Row {
+                        label: "Journal de Kinema";
+                        hint: "Utile pour comprendre un problème.";
+                        Pill { text: "Ouvrir le journal"; clicked => { root.open-log(); } }
+                    }
+                }
+
+                Text { text: "Kinema " + root.version + " · licence MIT"; color: Theme.muted; font-size: 11px; }
+            }
+        }
+    }
+}

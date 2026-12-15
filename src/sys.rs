@@ -1,23 +1,36 @@
-//! Petites fonctions Windows : état du PC, dossier de config, sélecteur de dossier, démarrage auto.
+//! Fonctions Windows partagées par le moteur et la galerie.
 
 use std::path::PathBuf;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
+    GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, ReleaseDC, HGDIOBJ,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_SHOWNORMAL};
-use windows::Win32::UI::Shell::{ShellExecuteW,
-    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, QUNS_BUSY, QUNS_PRESENTATION_MODE,
-    QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, SIGDN_FILESYSPATH,
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, QUNS_BUSY,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHCreateItemFromParsingName, SHQueryUserNotificationState,
+    SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, PostMessageW, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_APP,
 };
 use windows::core::{BOOL, PCWSTR, w};
+
+/// Classe de la fenêtre invisible du moteur (sert à le retrouver depuis la galerie).
+pub const ENGINE_CLASS: PCWSTR = w!("KinemaController");
+/// La galerie demande au moteur de relire les réglages.
+pub const WM_KINEMA_RELOAD: u32 = WM_APP + 50;
+/// La galerie demande la vidéo suivante.
+pub const WM_KINEMA_NEXT: u32 = WM_APP + 51;
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -41,6 +54,7 @@ pub fn log(msg: &str) {
     if std::fs::metadata(&path).map(|m| m.len() > 200_000).unwrap_or(false) {
         let _ = std::fs::remove_file(&path);
     }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(
@@ -51,21 +65,45 @@ pub fn log(msg: &str) {
     }
 }
 
-/// Fenêtre d'information (erreurs que l'utilisateur doit voir).
-pub fn message_box(owner: HWND, text: &str) {
-    let t = wide(text);
-    unsafe {
-        MessageBoxW(Some(owner), PCWSTR(t.as_ptr()), w!("Kinema"), MB_OK | MB_ICONINFORMATION);
-    }
-}
-
-/// Ouvre le journal dans le Bloc-notes (ou l'éditeur par défaut).
-pub fn open_log() {
-    let p = wide(&log_path().to_string_lossy());
+/// Ouvre un fichier ou un dossier avec l'application par défaut.
+pub fn open_path(path: &str) {
+    let p = wide(path);
     unsafe {
         ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
 }
+
+fn exe_path() -> String {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+// ---------- Moteur ----------
+
+pub fn engine_window() -> Option<HWND> {
+    unsafe { FindWindowW(ENGINE_CLASS, PCWSTR::null()).ok() }
+}
+
+pub fn start_engine() {
+    let _ = std::process::Command::new(exe_path()).arg("--engine").spawn();
+}
+
+/// Prévient le moteur (et le démarre s'il ne tourne pas).
+pub fn notify_engine(msg: u32) {
+    match engine_window() {
+        Some(h) => unsafe {
+            let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
+        },
+        None => start_engine(),
+    }
+}
+
+pub fn open_gallery() {
+    let _ = std::process::Command::new(exe_path()).spawn();
+}
+
+// ---------- État du PC ----------
 
 /// Une application est en plein écran (jeu, film, présentation).
 pub fn fullscreen_app_running() -> bool {
@@ -85,6 +123,16 @@ pub fn on_battery() -> bool {
     }
 }
 
+/// Redessine le fond d'écran Windows (après avoir retiré les vidéos).
+pub fn refresh_windows_wallpaper() {
+    unsafe {
+        let mut buf = [0u16; 1024];
+        if SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, Some(buf.as_mut_ptr() as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() {
+            let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(buf.as_mut_ptr() as *mut _), SPIF_SENDCHANGE);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Monitor {
     pub name: String,
@@ -92,42 +140,44 @@ pub struct Monitor {
     pub rect: RECT,
 }
 
+/// Écrans branchés : le principal d'abord, puis de gauche à droite.
 pub fn monitors() -> Vec<Monitor> {
-    unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, data: windows::Win32::Foundation::LPARAM) -> BOOL {
+    unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         let list = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if unsafe { GetMonitorInfoW(h, &mut info as *mut _ as *mut MONITORINFO) }.as_bool() {
             let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
-            list.push(Monitor {
-                name: String::from_utf16_lossy(&info.szDevice[..len]),
-                rect: info.monitorInfo.rcMonitor,
-            });
+            list.push(Monitor { name: String::from_utf16_lossy(&info.szDevice[..len]), rect: info.monitorInfo.rcMonitor });
         }
         true.into()
     }
     let mut list: Vec<Monitor> = Vec::new();
     unsafe {
-        let _ = EnumDisplayMonitors(
-            None,
-            None,
-            Some(cb),
-            windows::Win32::Foundation::LPARAM(&mut list as *mut _ as isize),
-        );
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut list as *mut _ as isize));
     }
-    // Écran principal (position 0,0) en premier, puis de gauche à droite.
     list.sort_by_key(|m| (m.rect.left != 0 || m.rect.top != 0, m.rect.left, m.rect.top));
     list
 }
 
-/// Ouvre le sélecteur de dossier Windows.
-pub fn pick_folder(owner: HWND) -> Option<String> {
+// ---------- Sélecteurs de fichiers ----------
+
+fn run_dialog(owner: Option<HWND>, folders: bool) -> Option<String> {
     unsafe {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_PICKFOLDERS).ok()?;
-        dlg.SetTitle(w!("Choisir le dossier de vidéos")).ok()?;
-        dlg.Show(Some(owner)).ok()?;
-        let item = dlg.GetResult().ok()?;
+        if folders {
+            dlg.SetOptions(dlg.GetOptions().ok()? | FOS_PICKFOLDERS).ok()?;
+            dlg.SetTitle(w!("Choisir un dossier de vidéos")).ok()?;
+        } else {
+            let spec = [
+                COMDLG_FILTERSPEC { pszName: w!("Vidéos"), pszSpec: w!("*.mp4;*.m4v;*.mov;*.wmv;*.avi;*.mkv") },
+                COMDLG_FILTERSPEC { pszName: w!("Tous les fichiers"), pszSpec: w!("*.*") },
+            ];
+            dlg.SetFileTypes(&spec).ok()?;
+            dlg.SetTitle(w!("Choisir une vidéo")).ok()?;
+        }
+        dlg.Show(owner).ok()?;
+        let item: IShellItem = dlg.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const _));
@@ -135,10 +185,70 @@ pub fn pick_folder(owner: HWND) -> Option<String> {
     }
 }
 
+pub fn pick_folder(owner: Option<HWND>) -> Option<String> {
+    run_dialog(owner, true)
+}
+
+pub fn pick_video(owner: Option<HWND>) -> Option<String> {
+    run_dialog(owner, false)
+}
+
+// ---------- Miniatures ----------
+
+/// Miniature d'une vidéo par Windows (avec son cache) : pixels RGBA, largeur, hauteur.
+pub fn thumbnail(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
+    unsafe {
+        let p = wide(path);
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(p.as_ptr()), None).ok()?;
+        let bmp = factory
+            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY)
+            .ok()?;
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, ..Default::default() },
+            ..Default::default()
+        };
+        let dc = GetDC(None);
+        // 1er appel : dimensions ; 2e appel : pixels en 32 bits, de haut en bas.
+        GetDIBits(dc, bmp, 0, 0, None, &mut info, DIB_RGB_COLORS);
+        let (w, h) = (info.bmiHeader.biWidth, info.bmiHeader.biHeight.abs());
+        let mut out = None;
+        if w > 0 && h > 0 {
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB.0;
+            info.bmiHeader.biHeight = -h;
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            if GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS) != 0 {
+                for c in px.chunks_exact_mut(4) {
+                    c.swap(0, 2); // BGRA -> RGBA
+                    c[3] = 255;
+                }
+                out = Some((px, w as u32, h as u32));
+            }
+        }
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        out
+    }
+}
+
+// ---------- Démarrage avec Windows ----------
+
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_NAME: PCWSTR = w!("Kinema");
 
-/// Active ou désactive le lancement au démarrage de Windows.
+pub fn autostart_enabled() -> bool {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_QUERY_VALUE, &mut key).is_err() {
+            return false;
+        }
+        let found = RegQueryValueExW(key, RUN_NAME, None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        found
+    }
+}
+
+/// Active ou désactive le lancement du moteur au démarrage de Windows.
 pub fn set_autostart(enable: bool) {
     unsafe {
         let mut key = HKEY::default();
@@ -146,12 +256,7 @@ pub fn set_autostart(enable: bool) {
             return;
         }
         if enable {
-            let mut buf = [0u16; 1024];
-            let n = GetModuleFileNameW(None, &mut buf) as usize;
-            let mut value: Vec<u16> = vec!['"' as u16];
-            value.extend_from_slice(&buf[..n]);
-            value.push('"' as u16);
-            value.push(0);
+            let value = wide(&format!("\"{}\" --engine", exe_path()));
             let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
             let _ = RegSetValueExW(key, RUN_NAME, None, REG_SZ, Some(bytes));
         } else {

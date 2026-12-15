@@ -1,11 +1,12 @@
 //! Réglages de Kinema, enregistrés en JSON dans `%APPDATA%\kinema\config.json`.
+//! Le moteur (fond d'écran) les lit ; la galerie les modifie puis prévient le moteur.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// Intervalles proposés dans le menu (en minutes).
-pub const INTERVALS: [u32; 7] = [1, 5, 10, 15, 30, 60, 120];
+/// Intervalles proposés (en minutes).
+pub const INTERVALS: [u32; 8] = [1, 2, 5, 10, 15, 30, 60, 120];
 
 /// Façon d'accrocher la vidéo au bureau Windows (selon la version de Windows 11).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -14,50 +15,76 @@ pub enum AttachMode {
     /// Kinema choisit seul.
     #[default]
     Auto,
-    /// Fenêtre « WorkerW » derrière les icônes (Windows 10 et Windows 11 avant 24H2).
+    /// Fenêtre « WorkerW » derrière les icônes.
     Workerw,
-    /// Directement dans « Progman », tout en bas (Windows 11 24H2 et plus).
+    /// Directement dans « Progman », tout en bas.
     Progman,
+}
+
+/// Ce qui est affiché sur un écran.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "path", rename_all = "lowercase")]
+pub enum Source {
+    /// Une seule vidéo, en boucle.
+    Video(String),
+    /// Toutes les vidéos d'un dossier, au hasard, changées toutes les N minutes.
+    Folder(String),
+}
+
+impl Source {
+    pub fn path(&self) -> &str {
+        match self {
+            Source::Video(p) | Source::Folder(p) => p,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// Façon d'accrocher la vidéo au bureau (à changer si l'on ne voit rien).
-    pub attach_mode: AttachMode,
-    /// Temps avant de passer à la vidéo suivante, en minutes.
+    /// Dossiers et vidéos ajoutés dans la galerie.
+    pub library: Vec<String>,
+    /// Même fond sur tous les écrans.
+    pub sync_screens: bool,
+    /// Fond de tous les écrans (et des écrans sans réglage propre).
+    pub source: Option<Source>,
+    /// Fond propre à chaque écran (clé : nom Windows de l'écran), si `sync_screens` est faux.
+    pub screen_sources: BTreeMap<String, Source>,
+    /// Temps avant de passer à la vidéo suivante d'un dossier, en minutes.
     pub interval_minutes: u32,
     /// Vidéo muette (par défaut).
     pub mute: bool,
-    /// Même vidéo sur tous les écrans. Sinon, chaque écran a son dossier et sa rotation.
-    pub sync_screens: bool,
-    /// Dossier utilisé par défaut (et par tous les écrans en mode synchronisé).
-    pub folder: Option<String>,
-    /// Dossier propre à chaque écran (clé : nom de l'écran), mode non synchronisé.
-    pub screen_folders: BTreeMap<String, String>,
     /// Pause quand une application est en plein écran.
     pub pause_fullscreen: bool,
     /// Pause quand le PC fonctionne sur batterie.
     pub pause_battery: bool,
     /// Pause quand la session est verrouillée ou l'écran éteint.
     pub pause_locked: bool,
-    /// Lancer Kinema au démarrage de Windows.
-    pub autostart: bool,
+    /// Façon d'accrocher la vidéo au bureau (à changer si l'on ne voit rien).
+    pub attach_mode: AttachMode,
+
+    // Anciens champs (v0.1), lus une fois pour la migration puis oubliés.
+    #[serde(skip_serializing)]
+    folder: Option<String>,
+    #[serde(skip_serializing)]
+    screen_folders: BTreeMap<String, String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            attach_mode: AttachMode::Auto,
+            library: Vec::new(),
+            sync_screens: true,
+            source: None,
+            screen_sources: BTreeMap::new(),
             interval_minutes: 10,
             mute: true,
-            sync_screens: true,
-            folder: None,
-            screen_folders: BTreeMap::new(),
             pause_fullscreen: true,
             pause_battery: true,
             pause_locked: true,
-            autostart: false,
+            attach_mode: AttachMode::Auto,
+            folder: None,
+            screen_folders: BTreeMap::new(),
         }
     }
 }
@@ -69,8 +96,22 @@ impl Config {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        cfg.migrate();
         cfg.interval_minutes = cfg.interval_minutes.clamp(1, 24 * 60);
         cfg
+    }
+
+    fn migrate(&mut self) {
+        if let Some(f) = self.folder.take() {
+            self.add_to_library(&f);
+            if self.source.is_none() {
+                self.source = Some(Source::Folder(f));
+            }
+        }
+        for (screen, f) in std::mem::take(&mut self.screen_folders) {
+            self.add_to_library(&f);
+            self.screen_sources.entry(screen).or_insert(Source::Folder(f));
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -78,16 +119,69 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        // Écriture dans un fichier temporaire puis renommage : jamais de fichier à moitié écrit.
+        // Fichier temporaire puis renommage : jamais de fichier à moitié écrit.
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, path)
     }
 
-    /// Dossier à utiliser pour un écran donné.
-    pub fn folder_for(&self, screen: &str) -> Option<PathBuf> {
-        let own = if self.sync_screens { None } else { self.screen_folders.get(screen) };
-        own.or(self.folder.as_ref()).map(PathBuf::from)
+    pub fn add_to_library(&mut self, path: &str) {
+        if !self.library.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+            self.library.push(path.to_string());
+        }
+    }
+
+    /// Retire une entrée de la bibliothèque et les fonds qui l'utilisaient.
+    pub fn remove_from_library(&mut self, path: &str) {
+        self.library.retain(|p| p != path);
+        // Comparaison de texte (insensible à la casse, comme Windows) : le chemin lui-même ou ce qu'il contient.
+        let prefix = path.to_lowercase();
+        let uses = |s: &Source| {
+            let p = s.path().to_lowercase();
+            p == prefix || (p.starts_with(&prefix) && matches!(p.as_bytes().get(prefix.len()), Some(b'\\' | b'/')))
+        };
+        if self.source.as_ref().is_some_and(uses) {
+            self.source = None;
+        }
+        self.screen_sources.retain(|_, s| !uses(s));
+    }
+
+    /// Fond à afficher sur un écran donné (`None` : laisser le fond de Windows).
+    pub fn source_for(&self, screen: &str) -> Option<&Source> {
+        if self.sync_screens { self.source.as_ref() } else { self.screen_sources.get(screen) }
+    }
+
+    /// Passe du mode « même fond partout » au mode « un fond par écran » (ou l'inverse).
+    /// En séparant les écrans, chacun garde le fond commun comme point de départ.
+    pub fn set_sync(&mut self, sync: bool, screens: &[String]) {
+        if !sync && self.sync_screens {
+            if let Some(src) = &self.source {
+                for s in screens {
+                    self.screen_sources.entry(s.clone()).or_insert_with(|| src.clone());
+                }
+            }
+        }
+        self.sync_screens = sync;
+    }
+
+    /// Retire le fond vidéo (tous les écrans, ou un seul) : le fond de Windows revient.
+    pub fn clear_source(&mut self, screen: Option<&str>) {
+        match screen {
+            Some(s) if !self.sync_screens => {
+                self.screen_sources.remove(s);
+            }
+            _ => self.source = None,
+        }
+    }
+
+    /// Applique un fond : à tous les écrans (`screen = None`) ou à un seul.
+    pub fn set_source(&mut self, screen: Option<&str>, source: Source) {
+        match screen {
+            Some(s) if !self.sync_screens => {
+                self.screen_sources.insert(s.to_string(), source);
+            }
+            _ => self.source = Some(source),
+        }
     }
 }
 
@@ -100,37 +194,64 @@ mod tests {
         let c = Config::default();
         assert!(c.mute && c.sync_screens && c.pause_fullscreen && c.pause_battery && c.pause_locked);
         assert_eq!(c.interval_minutes, 10);
+        assert_eq!(c.source, None);
     }
 
     #[test]
     fn attach_mode_is_read_from_text() {
         let c: Config = serde_json::from_str(r#"{"attach_mode":"progman"}"#).unwrap();
         assert_eq!(c.attach_mode, AttachMode::Progman);
-        assert_eq!(Config::default().attach_mode, AttachMode::Auto);
     }
 
     #[test]
-    fn partial_file_is_completed_with_defaults() {
-        let c: Config = serde_json::from_str(r#"{"interval_minutes":5}"#).unwrap();
-        assert_eq!(c.interval_minutes, 5);
-        assert!(c.mute);
+    fn old_v01_file_is_migrated() {
+        let dir = std::env::temp_dir().join(format!("kinema-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"folder":"C:\\Vid","screen_folders":{"\\\\.\\DISPLAY2":"D:\\B"}}"#).unwrap();
+        let c = Config::load(&path);
+        assert_eq!(c.source, Some(Source::Folder("C:\\Vid".into())));
+        assert_eq!(c.screen_sources.get("\\\\.\\DISPLAY2"), Some(&Source::Folder("D:\\B".into())));
+        assert_eq!(c.library, ["C:\\Vid", "D:\\B"]);
+        c.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("screen_folders") && !text.contains("\"folder\":"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn folder_for_respects_sync_mode() {
-        let mut c = Config { folder: Some("shared".into()), ..Config::default() };
-        c.screen_folders.insert("A".into(), "own".into());
-        assert_eq!(c.folder_for("A"), Some(PathBuf::from("shared")));
-        c.sync_screens = false;
-        assert_eq!(c.folder_for("A"), Some(PathBuf::from("own")));
-        assert_eq!(c.folder_for("B"), Some(PathBuf::from("shared")));
+    fn splitting_screens_keeps_the_shared_background() {
+        let mut c = Config::default();
+        let screens = ["A".to_string(), "B".to_string()];
+        c.set_source(None, Source::Folder("shared".into()));
+        c.set_sync(false, &screens);
+        c.set_source(Some("A"), Source::Video("a.mp4".into()));
+        assert_eq!(c.source_for("A"), Some(&Source::Video("a.mp4".into())));
+        assert_eq!(c.source_for("B"), Some(&Source::Folder("shared".into())));
+        c.clear_source(Some("B"));
+        assert_eq!(c.source_for("B"), None);
+        c.set_sync(true, &screens);
+        assert_eq!(c.source_for("A"), Some(&Source::Folder("shared".into())));
+    }
+
+    #[test]
+    fn removing_from_library_clears_sources_using_it() {
+        let mut c = Config::default();
+        c.add_to_library("C:\\Vid");
+        c.add_to_library("C:\\vid"); // doublon (casse différente)
+        assert_eq!(c.library.len(), 1);
+        c.set_source(None, Source::Video("C:\\Vid\\a.mp4".into()));
+        c.remove_from_library("C:\\Vid");
+        assert!(c.library.is_empty());
+        assert_eq!(c.source, None);
     }
 
     #[test]
     fn save_then_load_roundtrip() {
         let dir = std::env::temp_dir().join(format!("kinema-test-{}", std::process::id()));
         let path = dir.join("config.json");
-        let c = Config { interval_minutes: 30, mute: false, ..Config::default() };
+        let mut c = Config { interval_minutes: 30, mute: false, ..Config::default() };
+        c.set_source(None, Source::Video("x.mp4".into()));
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path), c);
         let _ = std::fs::remove_dir_all(dir);
