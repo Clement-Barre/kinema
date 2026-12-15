@@ -58,6 +58,35 @@ pub fn newer_release(json: &str, current: &str) -> Option<Available> {
     })
 }
 
+/// Jour calendrier local (année, mois, jour).
+pub type Day = (u16, u8, u8);
+
+/// Heure locale à partir de laquelle la recherche quotidienne a lieu.
+pub const CHECK_HOUR: u16 = 9;
+
+/// La recherche quotidienne est-elle due ? Une fois par jour, à partir de 9 h, ou tout de suite
+/// si aucune recherche n'a encore été faite (premier lancement, fichier absent ou illisible).
+/// Si le PC était éteint à 9 h, la recherche se fait dès qu'il est rallumé.
+pub fn check_due(today: Day, hour: u16, last: Option<Day>) -> bool {
+    match last {
+        None => true,
+        Some(d) => d != today && hour >= CHECK_HOUR,
+    }
+}
+
+pub fn format_day(d: Day) -> String {
+    format!("{:04}-{:02}-{:02}", d.0, d.1, d.2)
+}
+
+pub fn parse_day(s: &str) -> Option<Day> {
+    let mut it = s.trim().split('-');
+    let d = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    if it.next().is_some() || !(1..=12).contains(&d.1) || !(1..=31).contains(&d.2) {
+        return None;
+    }
+    Some(d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +114,27 @@ mod tests {
     fn same_or_older_is_not_an_update() {
         assert_eq!(newer_release(JSON, "0.4.1"), None);
         assert_eq!(newer_release(JSON, "0.5.0"), None);
+    }
+
+    #[test]
+    fn daily_check_schedule() {
+        let today = (2026, 12, 16);
+        let yesterday = Some((2026, 12, 15));
+        assert!(check_due(today, 3, None), "jamais cherché : tout de suite");
+        assert!(!check_due(today, 8, yesterday), "avant 9 h : on attend");
+        assert!(check_due(today, 9, yesterday), "à 9 h pile");
+        assert!(check_due(today, 17, yesterday), "PC rallumé l'après-midi : dès que possible");
+        assert!(!check_due(today, 17, Some(today)), "déjà fait aujourd'hui");
+        assert!(check_due(today, 10, Some((2026, 12, 10))), "plusieurs jours sans PC");
+    }
+
+    #[test]
+    fn day_roundtrip_and_garbage() {
+        assert_eq!(parse_day(&format_day((2026, 1, 5))), Some((2026, 1, 5)));
+        assert_eq!(parse_day(" 2026-12-15\n"), Some((2026, 12, 15)));
+        assert_eq!(parse_day("n'importe quoi"), None);
+        assert_eq!(parse_day("2026-13-01"), None);
+        assert_eq!(parse_day("2026-12-15-3"), None);
     }
 
     #[test]
