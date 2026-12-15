@@ -31,15 +31,30 @@ pub enum Source {
     Folder(String),
     /// Toutes les vidéos de la bibliothèque, au hasard.
     Library,
+    /// Les vidéos d'une playlist (identifiée par son nom), au hasard.
+    Playlist(String),
 }
 
 impl Source {
+    /// Chemin sur le disque (vide pour la bibliothèque et les playlists).
     pub fn path(&self) -> &str {
         match self {
             Source::Video(p) | Source::Folder(p) => p,
-            Source::Library => "",
+            Source::Library | Source::Playlist(_) => "",
         }
     }
+}
+
+/// Groupe de vidéos choisies à la main (un thème), lisible en aléatoire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct PlaylistDef {
+    pub name: String,
+    pub videos: Vec<String>,
+}
+
+/// Deux noms de playlist sont-ils les mêmes, sans tenir compte des majuscules (accents compris) ?
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// Dernier élément d'un chemin (accepte `\\` et `/`).
@@ -82,6 +97,8 @@ pub struct Config {
     pub hidden: BTreeSet<String>,
     /// Chercher les mises à jour au démarrage et chaque jour.
     pub check_updates: bool,
+    /// Playlists créées dans la galerie.
+    pub playlists: Vec<PlaylistDef>,
 
     // Anciens champs (v0.1), lus une fois pour la migration puis oubliés.
     #[serde(skip_serializing)]
@@ -106,6 +123,7 @@ impl Default for Config {
             names: BTreeMap::new(),
             hidden: BTreeSet::new(),
             check_updates: true,
+            playlists: Vec::new(),
             folder: None,
             screen_folders: BTreeMap::new(),
         }
@@ -196,6 +214,69 @@ impl Config {
         } else {
             self.hidden.remove(&key(path));
         }
+    }
+
+    pub fn playlist(&self, name: &str) -> Option<&PlaylistDef> {
+        self.playlists.iter().find(|p| same_name(&p.name, name))
+    }
+
+    /// Crée une playlist vide. `None` si le nom est vide ou déjà pris (sans tenir compte de la casse).
+    pub fn create_playlist(&mut self, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() || self.playlist(name).is_some() {
+            return None;
+        }
+        self.playlists.push(PlaylistDef { name: name.to_string(), videos: Vec::new() });
+        Some(name.to_string())
+    }
+
+    /// Ajoute une vidéo à une playlist (sans doublon). Vrai si elle a été ajoutée.
+    pub fn add_to_playlist(&mut self, name: &str, video: &str) -> bool {
+        let Some(p) = self.playlists.iter_mut().find(|p| same_name(&p.name, name)) else { return false };
+        if p.videos.iter().any(|v| key(v) == key(video)) {
+            return false;
+        }
+        p.videos.push(video.to_string());
+        true
+    }
+
+    pub fn remove_from_playlist(&mut self, name: &str, video: &str) {
+        if let Some(p) = self.playlists.iter_mut().find(|p| same_name(&p.name, name)) {
+            p.videos.retain(|v| key(v) != key(video));
+        }
+    }
+
+    /// Renomme une playlist (les fonds qui l'utilisaient la suivent). Faux si le nouveau nom est
+    /// vide ou pris par une autre playlist.
+    pub fn rename_playlist(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty() || self.playlist(old).is_none() {
+            return false;
+        }
+        if self.playlist(new).is_some_and(|p| !same_name(&p.name, old)) {
+            return false;
+        }
+        if let Some(p) = self.playlists.iter_mut().find(|p| same_name(&p.name, old)) {
+            p.name = new.to_string();
+        }
+        let fix = |s: &mut Source| {
+            if matches!(s, Source::Playlist(n) if same_name(n, old)) {
+                *s = Source::Playlist(new.to_string());
+            }
+        };
+        self.source.iter_mut().for_each(fix);
+        self.screen_sources.values_mut().for_each(fix);
+        true
+    }
+
+    /// Supprime une playlist et les fonds qui l'utilisaient (les vidéos ne sont pas touchées).
+    pub fn delete_playlist(&mut self, name: &str) {
+        self.playlists.retain(|p| !same_name(&p.name, name));
+        let uses = |s: &Source| matches!(s, Source::Playlist(n) if same_name(n, name));
+        if self.source.as_ref().is_some_and(uses) {
+            self.source = None;
+        }
+        self.screen_sources.retain(|_, s| !uses(s));
     }
 
     /// Fond à afficher sur un écran donné (`None` : laisser le fond de Windows).
@@ -311,6 +392,65 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.source, Some(Source::Library));
+    }
+
+    #[test]
+    fn playlists_create_add_remove() {
+        let mut c = Config::default();
+        assert_eq!(c.create_playlist("  Planètes "), Some("Planètes".to_string()));
+        assert_eq!(c.create_playlist("planètes"), None, "nom déjà pris");
+        assert_eq!(c.create_playlist("   "), None, "nom vide");
+        assert!(c.add_to_playlist("PLANÈTES", "C:\\V\\a.mp4"));
+        assert!(!c.add_to_playlist("Planètes", "c:/v/A.mp4"), "même vidéo, autre écriture du chemin");
+        assert!(!c.add_to_playlist("Inconnue", "C:\\V\\b.mp4"));
+        assert!(c.add_to_playlist("Planètes", "C:\\V\\b.mp4"));
+        // Une vidéo peut être dans plusieurs playlists.
+        c.create_playlist("Jeux");
+        assert!(c.add_to_playlist("Jeux", "C:\\V\\a.mp4"));
+        c.remove_from_playlist("Planètes", "c:\\v\\a.mp4");
+        assert_eq!(c.playlist("Planètes").unwrap().videos, ["C:\\V\\b.mp4"]);
+        assert_eq!(c.playlist("Jeux").unwrap().videos.len(), 1);
+    }
+
+    #[test]
+    fn playlist_rename_and_delete_follow_the_sources() {
+        let mut c = Config::default();
+        c.create_playlist("Planètes");
+        c.create_playlist("Jeux");
+        c.set_source(None, Source::Playlist("Planètes".into()));
+        c.screen_sources.insert("B".into(), Source::Playlist("Planètes".into()));
+        assert!(!c.rename_playlist("Planètes", "jeux"), "pris par une autre playlist");
+        assert!(!c.rename_playlist("Planètes", " "), "vide");
+        assert!(c.rename_playlist("Planètes", "Espace"));
+        assert_eq!(c.source, Some(Source::Playlist("Espace".into())));
+        assert_eq!(c.screen_sources.get("B"), Some(&Source::Playlist("Espace".into())));
+        assert!(c.rename_playlist("Espace", "ESPACE"), "changer la casse de son propre nom");
+        c.delete_playlist("espace");
+        assert_eq!(c.source, None);
+        assert!(c.screen_sources.is_empty());
+        assert_eq!(c.playlists.len(), 1);
+    }
+
+    #[test]
+    fn old_config_without_playlists_still_loads_and_playlist_source_roundtrips() {
+        let c: Config = serde_json::from_str(r#"{"source":{"kind":"library"}}"#).unwrap();
+        assert!(c.playlists.is_empty());
+        let mut c = Config::default();
+        c.create_playlist("Mix");
+        c.add_to_playlist("Mix", "a.mp4");
+        c.set_source(None, Source::Playlist("Mix".into()));
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn removing_a_library_entry_does_not_touch_playlist_sources() {
+        let mut c = Config::default();
+        c.add_to_library("C:\\Vid");
+        c.create_playlist("Mix");
+        c.set_source(None, Source::Playlist("Mix".into()));
+        c.remove_from_library("C:\\Vid");
+        assert_eq!(c.source, Some(Source::Playlist("Mix".into())));
     }
 
     #[test]
