@@ -3,12 +3,14 @@
 
 use crate::config::{Config, Source};
 use crate::playlist::{self, Shuffler};
-use crate::render::{Cmd, Renderer, WM_VIDEO_ERROR};
+use crate::render::{Cmd, Renderer, WM_VIDEO_DEVICE_LOST, WM_VIDEO_ERROR};
 use crate::state::PlayState;
 use crate::sys;
+use crate::update;
 use crate::wallpaper::{self, Wallpaper};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,11 +30,19 @@ const WM_TRAY: u32 = WM_APP + 1;
 const TIMER_ROTATE: usize = 1;
 const TIMER_STATE: usize = 2;
 const TIMER_UPDATE: usize = 3;
+/// Quelques secondes après le réveil de la veille : on recrée la carte graphique et les fonds.
+const TIMER_RESUME: usize = 4;
+/// Intervalle de contrôle de la recherche quotidienne (la recherche elle-même a lieu une fois par jour).
+const UPDATE_TICK_MS: u32 = 10 * 60 * 1000;
+/// Une recherche de mise à jour est déjà en cours.
+static CHECKING: AtomicBool = AtomicBool::new(false);
 /// Un fil de recherche de mise à jour a trouvé une version (LPARAM : Box<String> du numéro).
 const WM_UPDATE_FOUND: u32 = WM_APP + 20;
 /// Clic sur la bulle de notification (NIN_BALLOONUSERCLICK).
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 const WM_WTSSESSION_CHANGE_MSG: u32 = 0x02B1;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
 
 const ID_OPEN: usize = 100;
 const ID_NEXT: usize = 101;
@@ -55,8 +65,6 @@ struct App {
     taskbar_created: u32,
     /// Vidéo en cours sur chaque fenêtre (même ordre que `walls`).
     playing: Vec<Option<String>>,
-    /// Version déjà annoncée par une bulle (une seule fois).
-    notified_update: Option<String>,
 }
 
 impl App {
@@ -156,29 +164,49 @@ impl App {
         self.apply_pause();
     }
 
-    /// Cherche une mise à jour sans bloquer le moteur.
-    fn check_update_in_background(&self) {
-        if !self.cfg.check_updates {
+    /// Recherche quotidienne : une fois par jour à partir de 9 h, ou dès que possible si le PC
+    /// était éteint ou sans réseau. Silencieuse : seule une bulle prévient s'il y a du nouveau.
+    fn check_update_if_due(&self) {
+        if !self.cfg.check_updates || CHECKING.load(Ordering::Relaxed) {
             return;
         }
+        let (today, hour) = sys::local_now();
+        let last = std::fs::read_to_string(sys::update_check_path()).ok().and_then(|s| update::parse_day(&s));
+        if !update::check_due(today, hour, last) {
+            return;
+        }
+        CHECKING.store(true, Ordering::Relaxed);
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
-            if let Ok(Some(up)) = sys::fetch_update() {
-                let data = Box::into_raw(Box::new(up.version)) as isize;
-                unsafe {
-                    if PostMessageW(Some(HWND(hwnd as *mut _)), WM_UPDATE_FOUND, WPARAM(0), LPARAM(data)).is_err() {
-                        drop(Box::from_raw(data as *mut String));
+            match sys::fetch_update() {
+                Ok(found) => {
+                    // Réussie (même sans nouveauté) : on ne recherche plus avant demain.
+                    let _ = std::fs::write(sys::update_check_path(), update::format_day(today));
+                    if let Some(up) = found {
+                        let data = Box::into_raw(Box::new(up.version)) as isize;
+                        unsafe {
+                            if PostMessageW(Some(HWND(hwnd as *mut _)), WM_UPDATE_FOUND, WPARAM(0), LPARAM(data)).is_err() {
+                                drop(Box::from_raw(data as *mut String));
+                            }
+                        }
                     }
                 }
+                Err(e) => sys::log(&format!("recherche de mise à jour impossible : {e} (nouvel essai plus tard)")),
             }
+            CHECKING.store(false, Ordering::Relaxed);
         });
+    }
+
+    /// Recrée la carte graphique, le lecteur et les fenêtres de fond (après une veille ou une perte du GPU).
+    fn reset_video(&mut self) {
+        sys::log("réinitialisation de la vidéo");
+        self.renderer.send(Cmd::ResetGpu);
+        self.errors_in_a_row = 0;
+        self.rebuild();
     }
 
     /// Bulle près de l'horloge : « Kinema X est disponible ».
     fn notify_update(&mut self, version: String) {
-        if self.notified_update.as_deref() == Some(version.as_str()) {
-            return;
-        }
         sys::log(&format!("mise à jour disponible : {version}"));
         unsafe {
             let mut nid = NOTIFYICONDATAW {
@@ -199,7 +227,6 @@ impl App {
             }
             let _ = Shell_NotifyIconW(NIM_MODIFY, &mut nid);
         }
-        self.notified_update = Some(version);
     }
 
     fn restart_rotation(&self) {
@@ -313,9 +340,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     TIMER_STATE => app.apply_pause(),
                     TIMER_UPDATE => {
-                        // Première recherche une minute après le démarrage, puis une fois par jour.
-                        SetTimer(Some(h), TIMER_UPDATE, 24 * 3600 * 1000, None);
-                        app.check_update_in_background();
+                        // Une minute après le démarrage, puis toutes les 10 minutes : la recherche
+                        // elle-même n'a lieu qu'une fois par jour (voir `check_update_if_due`).
+                        SetTimer(Some(h), TIMER_UPDATE, UPDATE_TICK_MS, None);
+                        app.check_update_if_due();
+                    }
+                    TIMER_RESUME => {
+                        let _ = KillTimer(Some(h), TIMER_RESUME);
+                        app.reset_video();
+                        app.check_update_if_due();
                     }
                     _ => {}
                 }
@@ -354,6 +387,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
+            WM_VIDEO_DEVICE_LOST => {
+                app.reset_video();
+                LRESULT(0)
+            }
             WM_DISPLAYCHANGE => {
                 app.rebuild();
                 LRESULT(0)
@@ -368,6 +405,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_POWERBROADCAST => {
+                // Réveil de la veille : la carte graphique est souvent réinitialisée. On laisse
+                // 3 secondes à Windows (écrans, Explorateur, réseau) puis on recrée tout.
+                if w.0 == PBT_APMRESUMEAUTOMATIC || w.0 == PBT_APMRESUMESUSPEND {
+                    sys::log("réveil de la veille");
+                    SetTimer(Some(h), TIMER_RESUME, 3000, None);
+                }
                 // PBT_POWERSETTINGCHANGE : données 0 = écran éteint, 1 = allumé, 2 = tamisé.
                 if w.0 == 0x8013 && l.0 != 0 {
                     let st = &*(l.0 as *const POWERBROADCAST_SETTING);
@@ -442,7 +485,6 @@ pub fn run() {
             errors_in_a_row: 0,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             playing: Vec::new(),
-            notified_update: None,
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
         let app = &mut *app;

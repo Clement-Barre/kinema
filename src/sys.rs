@@ -47,6 +47,17 @@ pub fn state_path() -> PathBuf {
     config_path().with_file_name("state.json")
 }
 
+/// `%APPDATA%\kinema\update_check.txt` (jour de la dernière recherche de mise à jour réussie)
+pub fn update_check_path() -> PathBuf {
+    config_path().with_file_name("update_check.txt")
+}
+
+/// Jour et heure locaux.
+pub fn local_now() -> (crate::update::Day, u16) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    ((t.wYear, t.wMonth as u8, t.wDay as u8), t.wHour)
+}
+
 /// `%APPDATA%\kinema\kinema.log`
 pub fn log_path() -> PathBuf {
     config_path().with_file_name("kinema.log")
