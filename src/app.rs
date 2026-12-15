@@ -11,7 +11,7 @@ use crate::wallpaper::{self, Wallpaper};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
@@ -61,6 +61,8 @@ struct App {
     locked: bool,
     display_off: bool,
     paused_sent: Option<bool>,
+    /// Derniers écrans signalés comme cachés par des fenêtres au lecteur vidéo.
+    covered_sent: Option<Vec<bool>>,
     errors_in_a_row: u32,
     taskbar_created: u32,
     /// Vidéo en cours sur chaque fenêtre (même ordre que `walls`).
@@ -81,6 +83,23 @@ impl App {
             sys::log(if paused { "pause" } else { "lecture" });
             self.renderer.send(Cmd::Paused(paused));
             self.write_state();
+        }
+        if !paused {
+            self.apply_covered();
+        }
+    }
+
+    /// Écrans dont le bureau est entièrement caché par des fenêtres : leur vidéo n'est pas décodée.
+    fn apply_covered(&mut self) {
+        let covered = if self.cfg.pause_covered {
+            let works: Vec<RECT> = self.walls.iter().map(|w| w.monitor.work).collect();
+            sys::covered_flags(&works)
+        } else {
+            vec![false; self.walls.len()]
+        };
+        if self.covered_sent.as_ref() != Some(&covered) {
+            self.covered_sent = Some(covered.clone());
+            self.renderer.send(Cmd::Covered(covered));
         }
     }
 
@@ -110,6 +129,8 @@ impl App {
         }
         self.renderer.send(Cmd::SetWalls(walls.iter().map(|w| w.spec()).collect()));
         self.renderer.send(Cmd::Mute(self.cfg.mute));
+        self.renderer.send(Cmd::LimitFps(self.cfg.limit_fps));
+        self.covered_sent = None;
         let had_walls = !self.walls.is_empty();
         self.playing = vec![None; walls.len()];
         self.walls = walls; // les anciennes fenêtres sont détruites ici
@@ -245,6 +266,7 @@ impl App {
             || new.attach_mode != self.cfg.attach_mode;
         let interval_changed = new.interval_minutes != self.cfg.interval_minutes;
         let mute_changed = new.mute != self.cfg.mute;
+        let fps_changed = new.limit_fps != self.cfg.limit_fps;
         self.cfg = new;
         sys::log("réglages rechargés");
         if display_changed {
@@ -256,6 +278,9 @@ impl App {
         }
         if mute_changed {
             self.renderer.send(Cmd::Mute(self.cfg.mute));
+        }
+        if fps_changed {
+            self.renderer.send(Cmd::LimitFps(self.cfg.limit_fps));
         }
         self.apply_pause();
     }
@@ -483,6 +508,7 @@ pub fn run() {
             locked: false,
             display_off: false,
             paused_sent: None,
+            covered_sent: None,
             errors_in_a_row: 0,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             playing: Vec::new(),
@@ -496,7 +522,7 @@ pub fn run() {
 
         app.rebuild();
         app.restart_rotation();
-        SetTimer(Some(hwnd), TIMER_STATE, 3000, None);
+        SetTimer(Some(hwnd), TIMER_STATE, 2000, None);
         SetTimer(Some(hwnd), TIMER_UPDATE, 60_000, None);
 
         let mut msg = MSG::default();

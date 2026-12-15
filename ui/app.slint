@@ -317,6 +317,8 @@ export component AppWindow inherits Window {
     in-out property <bool> pause-fullscreen;
     in-out property <bool> pause-battery;
     in-out property <bool> pause-locked;
+    in-out property <bool> pause-covered;
+    in-out property <bool> limit-fps;
     in-out property <bool> autostart;
     in-out property <int> attach-index;
     in property <string> version;
@@ -715,8 +717,18 @@ export component AppWindow inherits Window {
                         Switch { checked <=> root.pause-battery; toggled => { root.settings-changed(); } }
                     }
                     Row {
+                        label: "Le bureau est caché par des fenêtres";
+                        hint: "Sur un écran où une fenêtre ouverte en grand cache tout, la vidéo s'arrête : elle ne se voit pas.";
+                        Switch { checked <=> root.pause-covered; toggled => { root.settings-changed(); } }
+                    }
+                    Row {
                         label: "Session verrouillée ou écran éteint";
                         Switch { checked <=> root.pause-locked; toggled => { root.settings-changed(); } }
+                    }
+                    Row {
+                        label: "Limiter à 30 images par seconde";
+                        hint: "Moins de travail pour la carte graphique avec les vidéos en 60 images/s. Quasi invisible sur un fond d'écran.";
+                        Switch { checked <=> root.limit-fps; toggled => { root.settings-changed(); } }
                     }
                 }
 

@@ -34,6 +34,10 @@ pub enum Cmd {
     SetWalls(Vec<WallSpec>),
     Play { index: usize, path: String },
     Paused(bool),
+    /// Pour chaque écran : le bureau y est entièrement caché par des fenêtres (inutile de décoder).
+    Covered(Vec<bool>),
+    /// Affiche au plus 30 images par seconde.
+    LimitFps(bool),
     Mute(bool),
     Event { index: usize, event: u32 },
     /// Recrée la carte graphique et le lecteur (les fenêtres sont à renvoyer ensuite avec `SetWalls`).
@@ -146,6 +150,16 @@ struct Wall {
     crop: MFVideoNormalizedRect,
     last_pts: i64,
     has_source: bool,
+    /// Vidéo demandée par le moteur de contrôle pour cet écran.
+    want: Option<String>,
+    /// Vidéo réellement ouverte dans le lecteur de cet écran (`None` : il ne décode rien).
+    playing: Option<String>,
+    /// Écran dont on copie l'image au lieu de décoder la même vidéo une seconde fois.
+    follow: Option<usize>,
+    /// État actuel du lecteur de cet écran (pour n'appeler Play/Pause que si nécessaire).
+    engine_paused: bool,
+    /// Le recadrage correspond à la vidéo en cours.
+    crop_ready: bool,
 }
 
 impl Wall {
@@ -183,33 +197,62 @@ impl Wall {
                 crop: MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 },
                 last_pts: -1,
                 has_source: false,
+                want: None,
+                playing: None,
+                follow: None,
+                engine_paused: true,
+                crop_ready: false,
             })
         }
     }
 
-    fn play(&mut self, path: &str, paused: bool) {
+    /// Ouvre une vidéo dans le lecteur de cet écran (en pause : `sync_play_state` lance la lecture).
+    fn play(&mut self, path: &str) {
         unsafe {
             // Media Foundation accepte un chemin Windows tel quel (espaces et accents compris).
             match self.engine.SetSource(&BSTR::from(path)) {
                 Ok(()) => {
                     self.has_source = true;
+                    self.playing = Some(path.to_string());
                     self.last_pts = -1;
-                    let _ = if paused { self.engine.Pause() } else { self.engine.Play() };
+                    self.crop_ready = false;
+                    let _ = self.engine.Pause();
+                    self.engine_paused = true;
                     sys::log(&format!("lecture : {path}"));
                 }
-                Err(e) => sys::log(&format!("lecture impossible ({path}) : {e}")),
+                Err(e) => {
+                    self.has_source = false;
+                    self.playing = None;
+                    sys::log(&format!("lecture impossible ({path}) : {e}"));
+                }
             }
         }
     }
 
-    /// Calcule le recadrage « remplir l'écran » une fois la taille de la vidéo connue.
-    fn update_crop(&mut self) {
+    /// Cet écran copie l'image d'un autre : son propre lecteur ne décode plus rien.
+    fn follow(&mut self, leader: usize) {
+        unsafe {
+            let _ = self.engine.Pause();
+        }
+        self.engine_paused = true;
+        self.follow = Some(leader);
+        self.playing = None;
+        self.has_source = true;
+        self.last_pts = -1;
+        self.crop_ready = false;
+    }
+
+    /// Calcule le recadrage « remplir l'écran » à partir de la taille de la vidéo de `engine`
+    /// (le lecteur de cet écran, ou celui de l'écran copié). Faux tant que la taille est inconnue.
+    fn update_crop(&mut self, engine: &IMFMediaEngineEx) -> bool {
         let (mut vw, mut vh) = (0u32, 0u32);
-        if unsafe { self.engine.GetNativeVideoSize(Some(&mut vw), Some(&mut vh)) }.is_err() || vw == 0 || vh == 0 {
-            return;
+        if unsafe { engine.GetNativeVideoSize(Some(&mut vw), Some(&mut vh)) }.is_err() || vw == 0 || vh == 0 {
+            return false;
         }
         let (x, y) = cover_crop(vw, vh, self.width, self.height);
         self.crop = MFVideoNormalizedRect { left: x, top: y, right: 1.0 - x, bottom: 1.0 - y };
+        self.crop_ready = true;
+        true
     }
 
     fn last_error(&self) -> String {
@@ -225,20 +268,20 @@ impl Wall {
         }
     }
 
-    /// Dessine l'image courante si elle a changé. Renvoie vrai si une image a été affichée.
-    fn render(&mut self) -> bool {
-        if !self.has_source {
+    /// Dessine dans cet écran l'image `pts` fournie par `engine` (le lecteur de cet écran ou d'un autre).
+    /// Renvoie vrai si une image a été affichée.
+    fn present(&mut self, engine: &IMFMediaEngineEx, pts: i64, limit_fps: bool) -> bool {
+        if pts < 0 || pts == self.last_pts || skip_frame(self.last_pts, pts, limit_fps) {
+            return false;
+        }
+        if !self.crop_ready && !self.update_crop(engine) {
             return false;
         }
         unsafe {
-            let Ok(pts) = self.engine.OnVideoStreamTick() else { return false };
-            if pts == self.last_pts || pts < 0 {
-                return false;
-            }
             let Ok(target) = self.swap.GetBuffer::<ID3D11Texture2D>(0) else { return false };
             let dst = RECT { left: 0, top: 0, right: self.width as i32, bottom: self.height as i32 };
             let black = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
-            if self.engine.TransferVideoFrame(&target, Some(&self.crop), &dst, Some(&black)).is_ok() {
+            if engine.TransferVideoFrame(&target, Some(&self.crop), &dst, Some(&black)).is_ok() {
                 let _ = self.swap.Present(0, DXGI_PRESENT(0));
                 self.last_pts = pts;
                 return true;
@@ -246,6 +289,34 @@ impl Wall {
             false
         }
     }
+}
+
+/// Écart minimal entre deux images affichées quand la limite à 30 images/s est active (30 ms, en 100 ns).
+const MIN_FRAME_GAP: i64 = 300_000;
+
+/// Faut-il sauter cette image pour ne pas dépasser 30 images/s ?
+/// (Au rebouclage de la vidéo, `pts` repart de zéro : on affiche.)
+pub fn skip_frame(last_pts: i64, pts: i64, limit_fps: bool) -> bool {
+    limit_fps && last_pts >= 0 && pts > last_pts && pts - last_pts < MIN_FRAME_GAP
+}
+
+/// Pour chaque écran : l'écran précédent dont il peut copier l'image (même vidéo), sinon `None`.
+/// `paths` : la vidéo voulue sur chaque écran.
+pub fn leaders(paths: &[Option<String>]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = vec![None; paths.len()];
+    for i in 0..paths.len() {
+        let Some(p) = &paths[i] else { continue };
+        out[i] = (0..i).find(|&j| {
+            out[j].is_none() && paths[j].as_deref().is_some_and(|q| crate::config::key(q) == crate::config::key(p))
+        });
+    }
+    out
+}
+
+/// Le lecteur d'un écran doit-il tourner ? Oui s'il n'y a pas de pause et que l'écran, ou l'un de
+/// ceux qui copient son image, n'est pas caché par des fenêtres.
+pub fn engine_should_play(paused: bool, own_covered: bool, followers_covered: &[bool]) -> bool {
+    !paused && (!own_covered || followers_covered.iter().any(|c| !c))
 }
 
 impl Drop for Wall {
@@ -261,6 +332,53 @@ impl Drop for Wall {
 pub fn cover_crop(vw: u32, vh: u32, sw: u32, sh: u32) -> (f32, f32) {
     let (va, sa) = (vw as f32 / vh as f32, sw as f32 / sh.max(1) as f32);
     if va > sa { ((1.0 - sa / va) / 2.0, 0.0) } else { (0.0, (1.0 - va / sa) / 2.0) }
+}
+
+fn is_covered(covered: &[bool], i: usize) -> bool {
+    covered.get(i).copied().unwrap_or(false)
+}
+
+/// Relie les écrans qui montrent la même vidéo : le premier la décode, les suivants copient son image.
+fn reconcile(walls: &mut [Option<Wall>]) {
+    let wants: Vec<Option<String>> = walls.iter().map(|w| w.as_ref().and_then(|w| w.want.clone())).collect();
+    let lead = leaders(&wants);
+    for (i, want) in wants.iter().enumerate() {
+        let (Some(want), Some(w)) = (want, walls[i].as_mut()) else { continue };
+        match lead[i] {
+            Some(j) => {
+                if w.follow != Some(j) {
+                    w.follow(j);
+                }
+            }
+            None => {
+                if w.follow.is_some() || w.playing.as_deref() != Some(want.as_str()) {
+                    w.follow = None;
+                    w.play(want);
+                }
+            }
+        }
+    }
+}
+
+/// Lance ou arrête chaque lecteur selon la pause générale et les écrans cachés par des fenêtres.
+fn sync_play_state(walls: &mut [Option<Wall>], paused: bool, covered: &[bool]) {
+    for i in 0..walls.len() {
+        let followers: Vec<bool> = (0..walls.len())
+            .filter(|&j| walls[j].as_ref().is_some_and(|w| w.follow == Some(i)))
+            .map(|j| is_covered(covered, j))
+            .collect();
+        let Some(w) = walls[i].as_mut() else { continue };
+        if w.follow.is_some() || !w.has_source || w.playing.is_none() {
+            continue;
+        }
+        let play = engine_should_play(paused, is_covered(covered, i), &followers);
+        if play == w.engine_paused {
+            unsafe {
+                let _ = if play { w.engine.Play() } else { w.engine.Pause() };
+            }
+            w.engine_paused = !play;
+        }
+    }
 }
 
 fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
@@ -282,11 +400,13 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
 
     let mut walls: Vec<Option<Wall>> = Vec::new();
     let mut output: Option<IDXGIOutput> = None;
-    let (mut paused, mut mute) = (false, true);
+    let (mut paused, mut mute, mut limit_fps) = (false, true, true);
+    let mut covered: Vec<bool> = Vec::new();
     let mut last_lost_report: Option<Instant> = None;
 
     loop {
-        let active = !paused && walls.iter().flatten().any(|w| w.has_source);
+        let active = !paused
+            && walls.iter().enumerate().any(|(i, w)| w.as_ref().is_some_and(|w| w.has_source) && !is_covered(&covered, i));
         // En pause : on attend une commande (aucun calcul). En lecture : on suit le rythme de l'écran.
         let mut cmds: Vec<Cmd> = Vec::new();
         if active {
@@ -303,6 +423,8 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
             }
         }
         cmds.extend(rx.try_iter());
+        let had_cmds = !cmds.is_empty();
+        let mut videos_changed = false;
 
         for cmd in cmds {
             match cmd {
@@ -344,19 +466,13 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                 }
                 Cmd::Play { index, path } => {
                     if let Some(Some(w)) = walls.get_mut(index) {
-                        w.play(&path, paused);
+                        w.want = Some(path);
+                        videos_changed = true;
                     }
                 }
-                Cmd::Paused(p) => {
-                    paused = p;
-                    for w in walls.iter().flatten() {
-                        if w.has_source {
-                            unsafe {
-                                let _ = if p { w.engine.Pause() } else { w.engine.Play() };
-                            }
-                        }
-                    }
-                }
+                Cmd::Paused(p) => paused = p,
+                Cmd::Covered(c) => covered = c,
+                Cmd::LimitFps(l) => limit_fps = l,
                 Cmd::Mute(m) => {
                     mute = m;
                     for w in walls.iter().flatten() {
@@ -368,16 +484,29 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                 Cmd::Event { index, event } => {
                     let Some(Some(w)) = walls.get_mut(index) else { continue };
                     if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 as u32 {
-                        w.update_crop();
+                        let engine = w.engine.clone();
+                        w.update_crop(&engine);
+                        // Les écrans qui copient celui-ci doivent recalculer leur recadrage.
+                        for f in walls.iter_mut().flatten().filter(|f| f.follow == Some(index)) {
+                            f.crop_ready = false;
+                        }
                     } else {
                         sys::log(&format!("erreur de lecture, écran {} : {}", index + 1, w.last_error()));
                         w.has_source = false;
+                        w.playing = None;
                         unsafe {
                             let _ = PostMessageW(Some(HWND(controller as *mut _)), WM_VIDEO_ERROR, WPARAM(index), LPARAM(0));
                         }
                     }
                 }
             }
+        }
+
+        if had_cmds {
+            if videos_changed {
+                reconcile(&mut walls);
+            }
+            sync_play_state(&mut walls, paused, &covered);
         }
 
         // Windows a réinitialisé la carte graphique (réveil de veille, pilote) : on prévient le moteur,
@@ -394,10 +523,30 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
         }
 
         if !paused {
-            for w in walls.iter_mut().flatten() {
-                if w.render() && output.is_none() {
-                    // L'écran d'affichage n'est connu qu'après la première image.
-                    output = unsafe { w.swap.GetContainingOutput() }.ok();
+            for i in 0..walls.len() {
+                // Un seul décodage par vidéo : l'image est ensuite copiée vers chaque écran qui la montre
+                // et qui n'est pas caché par des fenêtres.
+                let (engine, members) = {
+                    let Some(w) = walls[i].as_ref() else { continue };
+                    if w.follow.is_some() || !w.has_source || w.playing.is_none() {
+                        continue;
+                    }
+                    let mut members = vec![i];
+                    members.extend((0..walls.len()).filter(|&j| walls[j].as_ref().is_some_and(|f| f.follow == Some(i))));
+                    members.retain(|&m| !is_covered(&covered, m));
+                    if members.is_empty() {
+                        continue;
+                    }
+                    (w.engine.clone(), members)
+                };
+                let Ok(pts) = (unsafe { engine.OnVideoStreamTick() }) else { continue };
+                for m in members {
+                    if let Some(w) = walls[m].as_mut() {
+                        if w.present(&engine, pts, limit_fps) && output.is_none() {
+                            // L'écran d'affichage n'est connu qu'après la première image.
+                            output = unsafe { w.swap.GetContainingOutput() }.ok();
+                        }
+                    }
                 }
             }
         }
@@ -406,7 +555,42 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
 
 #[cfg(test)]
 mod tests {
-    use super::cover_crop;
+    use super::{cover_crop, engine_should_play, leaders, skip_frame};
+
+    fn p(s: &str) -> Option<String> {
+        Some(s.to_string())
+    }
+
+    #[test]
+    fn same_video_on_two_screens_is_decoded_once() {
+        assert_eq!(leaders(&[p("C:\\V\\a.mp4"), p("c:/v/A.MP4")]), [None, Some(0)]);
+        assert_eq!(leaders(&[p("a.mp4"), p("b.mp4")]), [None, None]);
+        assert_eq!(leaders(&[p("a.mp4"), None, p("a.mp4")]), [None, None, Some(0)]);
+        // Trois écrans : les deux derniers copient le premier, pas l'un l'autre.
+        assert_eq!(leaders(&[p("a.mp4"), p("a.mp4"), p("a.mp4")]), [None, Some(0), Some(0)]);
+        assert_eq!(leaders(&[p("a.mp4"), p("b.mp4"), p("b.mp4")]), [None, None, Some(1)]);
+        assert!(leaders(&[]).is_empty());
+    }
+
+    #[test]
+    fn player_runs_unless_everything_it_feeds_is_hidden() {
+        assert!(engine_should_play(false, false, &[]));
+        assert!(!engine_should_play(false, true, &[]), "écran caché, personne ne copie");
+        assert!(engine_should_play(false, true, &[true, false]), "un écran qui copie est visible");
+        assert!(!engine_should_play(false, true, &[true, true]));
+        assert!(!engine_should_play(true, false, &[false]), "pause générale");
+    }
+
+    #[test]
+    fn fps_limit_skips_close_frames_only() {
+        let ms = |n: i64| n * 10_000;
+        assert!(!skip_frame(-1, 0, true), "première image");
+        assert!(skip_frame(0, ms(16), true), "60 images/s : une sur deux");
+        assert!(!skip_frame(0, ms(33), true));
+        assert!(!skip_frame(0, ms(16), false), "limite coupée");
+        assert!(!skip_frame(ms(5000), 0, true), "la vidéo a rebouclé");
+        assert!(!skip_frame(0, ms(41), true), "24 images/s : toutes affichées");
+    }
 
     #[test]
     fn crop_wide_video_on_16_9_screen() {

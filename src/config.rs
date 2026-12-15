@@ -99,6 +99,10 @@ pub struct Config {
     pub check_updates: bool,
     /// Playlists créées dans la galerie.
     pub playlists: Vec<PlaylistDef>,
+    /// Pause sur un écran dont le bureau est entièrement caché par des fenêtres.
+    pub pause_covered: bool,
+    /// Affiche au plus 30 images par seconde (moins de calcul pour les vidéos en 60 images/s).
+    pub limit_fps: bool,
 
     // Anciens champs (v0.1), lus une fois pour la migration puis oubliés.
     #[serde(skip_serializing)]
@@ -124,6 +128,8 @@ impl Default for Config {
             hidden: BTreeSet::new(),
             check_updates: true,
             playlists: Vec::new(),
+            pause_covered: true,
+            limit_fps: true,
             folder: None,
             screen_folders: BTreeMap::new(),
         }
