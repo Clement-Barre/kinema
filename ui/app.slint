@@ -1,6 +1,6 @@
 // Galerie de Kinema : bibliothèque à gauche, miniatures au centre, réglages sur une seconde page.
 
-import { ComboBox, Switch, ScrollView } from "std-widgets.slint";
+import { ComboBox, Switch, ScrollView, LineEdit } from "std-widgets.slint";
 
 export struct LibItem {
     path: string,
@@ -14,7 +14,8 @@ export struct VideoCard {
     name: string,
     thumb: image,
     has-thumb: bool,
-    active: bool,
+    playing: bool,
+    hidden: bool,
 }
 
 global Theme {
@@ -120,18 +121,43 @@ component NavItem inherits Rectangle {
     }
 }
 
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: ta.has-hover ? #2b2560ee : #0e0f1acc;
+    border-width: 1px;
+    border-color: #ffffff30;
+    Image { source: root.icon; colorize: white; width: 15px; height: 15px; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Card inherits Rectangle {
     in property <VideoCard> data;
     callback clicked();
+    callback rename();
+    callback toggle-hidden();
+    property <bool> hover: ta.has-hover || b1.has-hover || b2.has-hover;
     border-radius: Theme.radius;
-    background: ta.has-hover ? Theme.card-hover : Theme.card;
-    border-width: data.active ? 3px : 1px;
-    border-color: data.active ? Theme.cyan : (ta.has-hover ? #4b4f86 : Theme.line);
+    background: hover ? Theme.card-hover : Theme.card;
+    border-width: data.playing ? 3px : 1px;
+    border-color: data.playing ? Theme.cyan : (hover ? #4b4f86 : Theme.line);
     clip: true;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
     VerticalLayout {
         Rectangle {
             height: root.width * 9 / 16;
             background: @linear-gradient(135deg, #2b2560 0%, #123a4a 100%);
+            opacity: data.hidden ? 0.45 : 1;
             if data.has-thumb: Image {
                 width: parent.width;
                 height: parent.height;
@@ -139,23 +165,14 @@ component Card inherits Rectangle {
                 image-fit: cover;
             }
             if !data.has-thumb: Image { source: @image-url("icons/film.svg"); colorize: Theme.muted; width: 34px; height: 34px; }
-            if ta.has-hover && !data.active: Rectangle {
-                background: #0e0f1a99;
+            if root.hover && !data.playing: Rectangle {
+                background: #0e0f1a88;
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
                     Image { source: @image-url("icons/next.svg"); colorize: white; width: 16px; height: 16px; y: (parent.height - 16px) / 2; }
-                    Text { text: "Appliquer"; color: white; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: "Mettre en fond"; color: white; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                 }
-            }
-            if data.active: Rectangle {
-                x: 8px;
-                y: 8px;
-                width: badge.preferred-width + 16px;
-                height: 22px;
-                border-radius: 11px;
-                background: Theme.accent;
-                badge := Text { text: "En fond"; color: white; font-size: 11px; font-weight: 700; }
             }
         }
         Rectangle {
@@ -164,16 +181,48 @@ component Card inherits Rectangle {
                 x: 12px;
                 width: parent.width - 24px;
                 text: data.name;
-                color: Theme.text;
+                color: data.hidden ? Theme.muted : Theme.text;
                 font-size: 12px;
                 overflow: elide;
                 vertical-alignment: center;
             }
         }
     }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    if data.playing: Rectangle {
+        x: 8px;
+        y: 8px;
+        width: badge.preferred-width + 16px;
+        height: 22px;
+        border-radius: 11px;
+        background: Theme.accent;
+        badge := Text { text: "En cours"; color: white; font-size: 11px; font-weight: 700; }
+    }
+    if data.hidden: Rectangle {
+        x: 8px;
+        y: root.width * 9 / 16 - 30px;
+        width: hb.preferred-width + 16px;
+        height: 22px;
+        border-radius: 11px;
+        background: #0e0f1add;
+        hb := Text { text: "Exclue de l'aléatoire"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+    }
+    // Actions au survol (au-dessus de la zone de clic principale).
+    b1 := TouchArea {
+        x: root.width - 76px;
+        y: 8px;
+        width: 30px;
+        height: 30px;
+        if root.hover: IconButton { icon: @image-url("icons/pencil.svg"); clicked => { root.rename(); } }
+    }
+    b2 := TouchArea {
+        x: root.width - 40px;
+        y: 8px;
+        width: 30px;
+        height: 30px;
+        if root.hover: IconButton {
+            icon: data.hidden ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+            clicked => { root.toggle-hidden(); }
+        }
     }
 }
 
@@ -223,7 +272,10 @@ export component AppWindow inherits Window {
     in property <string> gallery-title: "Toutes les vidéos";
     in property <bool> selected-is-folder;
     in property <string> current-label;
+    in property <string> now-playing;
     in property <bool> has-source;
+    in property <bool> is-random;
+    in property <string> random-label;
 
     // Écrans
     in property <[string]> screens;
@@ -241,6 +293,17 @@ export component AppWindow inherits Window {
     in-out property <int> attach-index;
     in property <string> version;
 
+    // Mises à jour
+    in property <string> update-version;
+    in property <string> update-status;
+    in property <bool> update-busy;
+    in-out property <bool> check-updates;
+
+    // Renommer
+    in-out property <bool> rename-open;
+    in-out property <string> rename-path;
+    in-out property <string> rename-text;
+
     in-out property <int> page: 0;
 
     callback add-folder();
@@ -249,7 +312,10 @@ export component AppWindow inherits Window {
     callback select-lib(int);
     callback apply-video(string);
     callback apply-folder();
-    callback clear-source();
+    callback rename-video(string, string);
+    callback toggle-hidden(string);
+    callback check-update();
+    callback install-update();
     callback next-video();
     callback screen-changed(int);
     callback sync-changed(bool);
@@ -332,16 +398,43 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end;
                     spacing: 12px;
-                    Switch {
-                        text: "Même fond sur tous les écrans";
-                        checked <=> root.sync-screens;
-                        toggled => { root.sync-changed(self.checked); }
-                    }
+                    if !root.sync-screens: Text { text: "Écran :"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
                     if !root.sync-screens: ComboBox {
                         width: 230px;
                         model: root.screens;
                         current-index <=> root.screen-index;
                         selected => { root.screen-changed(self.current-index); }
+                    }
+                }
+            }
+            // Mise à jour disponible
+            if root.update-version != "": Rectangle {
+                height: 48px;
+                border-radius: Theme.radius;
+                background: Theme.accent;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Image { source: @image-url("icons/download.svg"); colorize: white; width: 18px; height: 18px; y: (parent.height - 18px) / 2; }
+                    Text {
+                        text: root.update-busy ? root.update-status : "Kinema " + root.update-version + " est disponible.";
+                        color: white;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        if !root.update-busy: Rectangle {
+                            height: 32px;
+                            width: il.preferred-width + 28px;
+                            border-radius: 16px;
+                            background: uta.has-hover ? #ffffff40 : #ffffff28;
+                            il := Text { text: "Installer maintenant"; color: white; font-size: 13px; font-weight: 700; }
+                            uta := TouchArea { mouse-cursor: pointer; clicked => { root.install-update(); } }
+                        }
                     }
                 }
             }
@@ -363,21 +456,25 @@ export component AppWindow inherits Window {
                         border-radius: 5px;
                         background: root.has-source ? #22c55e : #64748b;
                     }
-                    Text {
-                        text: root.current-label;
-                        color: Theme.text;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    VerticalLayout {
+                        alignment: center;
                         horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: root.current-label; color: Theme.text; font-size: 13px; overflow: elide; }
+                        if root.now-playing != "": Text {
+                            text: "En cours : " + root.now-playing;
+                            color: #67e8f9;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
                     }
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 8px;
-                            if root.selected-is-folder: Pill { text: "Lecture aléatoire de ce dossier"; icon: @image-url("icons/shuffle.svg"); primary: true; clicked => { root.apply-folder(); } }
-                            if root.has-source: Pill { text: "Suivante"; icon: @image-url("icons/next.svg"); clicked => { root.next-video(); } }
-                            if root.has-source: Pill { text: "Retirer"; clicked => { root.clear-source(); } }
+                            if root.random-label != "": Pill { text: root.random-label; icon: @image-url("icons/shuffle.svg"); primary: true; clicked => { root.apply-folder(); } }
+                            if root.is-random: Pill { text: "Suivante"; icon: @image-url("icons/next.svg"); clicked => { root.next-video(); } }
                         }
                     }
                 }
@@ -420,6 +517,12 @@ export component AppWindow inherits Window {
                     height: grid.card-h;
                     data: v;
                     clicked => { root.apply-video(v.path); }
+                    rename => {
+                        root.rename-path = v.path;
+                        root.rename-text = v.name;
+                        root.rename-open = true;
+                    }
+                    toggle-hidden => { root.toggle-hidden(v.path); }
                 }
             }
         }
@@ -454,6 +557,15 @@ export component AppWindow inherits Window {
                 }
 
                 Section {
+                    title: "Écrans";
+                    Row {
+                        label: "Même fond sur tous les écrans";
+                        hint: "Désactivé : chaque écran a son propre fond ; choisis l'écran en haut de la galerie.";
+                        Switch { checked <=> root.sync-screens; toggled => { root.sync-changed(self.checked); } }
+                    }
+                }
+
+                Section {
                     title: "Économies d'énergie";
                     subtitle: "La vidéo se met en pause toute seule et ne consomme alors presque rien.";
                     Row {
@@ -481,6 +593,31 @@ export component AppWindow inherits Window {
                 }
 
                 Section {
+                    title: "Mises à jour";
+                    Row {
+                        label: "Version installée : " + root.version;
+                        hint: root.update-status;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            if root.update-version == "": Pill { text: "Vérifier maintenant"; enabled: !root.update-busy; clicked => { root.check-update(); } }
+                            if root.update-version != "": Pill {
+                                text: "Installer Kinema " + root.update-version;
+                                icon: @image-url("icons/download.svg");
+                                primary: true;
+                                enabled: !root.update-busy;
+                                clicked => { root.install-update(); }
+                            }
+                        }
+                    }
+                    Row {
+                        label: "Chercher les mises à jour automatiquement";
+                        hint: "Au démarrage et une fois par jour. Tu es prévenu, rien ne s'installe sans ton clic.";
+                        Switch { checked <=> root.check-updates; toggled => { root.settings-changed(); } }
+                    }
+                }
+
+                Section {
                     title: "Dépannage";
                     Row {
                         label: "Compatibilité du bureau";
@@ -500,6 +637,47 @@ export component AppWindow inherits Window {
                 }
 
                 Text { text: "Kinema " + root.version + " · licence MIT"; color: Theme.muted; font-size: 11px; }
+            }
+        }
+    }
+
+    // ---------- Fenêtre « Renommer » ----------
+    if root.rename-open: Rectangle {
+        background: #000000a0;
+        TouchArea { }
+        Rectangle {
+            width: 440px;
+            height: dlg.preferred-height;
+            background: Theme.card;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.line;
+            dlg := VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text { text: "Renommer la vidéo"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                Text { text: "Seul le nom affiché dans Kinema change : le fichier garde son nom. Laisse vide pour reprendre le nom du fichier."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                LineEdit {
+                    text <=> root.rename-text;
+                    init => { self.focus(); self.select-all(); }
+                    accepted => {
+                        root.rename-video(root.rename-path, root.rename-text);
+                        root.rename-open = false;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Pill { text: "Annuler"; clicked => { root.rename-open = false; } }
+                    Pill {
+                        text: "Enregistrer";
+                        primary: true;
+                        clicked => {
+                            root.rename-video(root.rename-path, root.rename-text);
+                            root.rename-open = false;
+                        }
+                    }
+                }
             }
         }
     }

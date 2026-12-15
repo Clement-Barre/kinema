@@ -2,7 +2,7 @@
 //! Le moteur (fond d'écran) les lit ; la galerie les modifie puis prévient le moteur.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Intervalles proposés (en minutes).
@@ -29,14 +29,27 @@ pub enum Source {
     Video(String),
     /// Toutes les vidéos d'un dossier, au hasard, changées toutes les N minutes.
     Folder(String),
+    /// Toutes les vidéos de la bibliothèque, au hasard.
+    Library,
 }
 
 impl Source {
     pub fn path(&self) -> &str {
         match self {
             Source::Video(p) | Source::Folder(p) => p,
+            Source::Library => "",
         }
     }
+}
+
+/// Dernier élément d'un chemin (accepte `\\` et `/`).
+pub fn file_name(path: &str) -> String {
+    path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path).to_string()
+}
+
+/// Clé d'une vidéo dans les réglages : chemin en minuscules (Windows ignore la casse).
+pub fn key(path: &str) -> String {
+    path.to_lowercase()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -62,6 +75,12 @@ pub struct Config {
     pub pause_locked: bool,
     /// Façon d'accrocher la vidéo au bureau (à changer si l'on ne voit rien).
     pub attach_mode: AttachMode,
+    /// Noms choisis dans Kinema (clé : chemin en minuscules). Le fichier n'est pas renommé.
+    pub names: BTreeMap<String, String>,
+    /// Vidéos exclues de la lecture aléatoire (chemins en minuscules).
+    pub hidden: BTreeSet<String>,
+    /// Chercher les mises à jour au démarrage et chaque jour.
+    pub check_updates: bool,
 
     // Anciens champs (v0.1), lus une fois pour la migration puis oubliés.
     #[serde(skip_serializing)]
@@ -83,6 +102,9 @@ impl Default for Config {
             pause_battery: true,
             pause_locked: true,
             attach_mode: AttachMode::Auto,
+            names: BTreeMap::new(),
+            hidden: BTreeSet::new(),
+            check_updates: true,
             folder: None,
             screen_folders: BTreeMap::new(),
         }
@@ -138,12 +160,41 @@ impl Config {
         let prefix = path.to_lowercase();
         let uses = |s: &Source| {
             let p = s.path().to_lowercase();
-            p == prefix || (p.starts_with(&prefix) && matches!(p.as_bytes().get(prefix.len()), Some(b'\\' | b'/')))
+            !p.is_empty()
+                && (p == prefix || (p.starts_with(&prefix) && matches!(p.as_bytes().get(prefix.len()), Some(b'\\' | b'/'))))
         };
         if self.source.as_ref().is_some_and(uses) {
             self.source = None;
         }
         self.screen_sources.retain(|_, s| !uses(s));
+    }
+
+    /// Nom à afficher pour une vidéo : celui choisi dans Kinema, sinon le nom du fichier.
+    pub fn display_name(&self, path: &str) -> String {
+        self.names.get(&key(path)).cloned().unwrap_or_else(|| file_name(path))
+    }
+
+    /// Renomme une vidéo dans Kinema (nom vide : on revient au nom du fichier).
+    pub fn rename(&mut self, path: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.names.remove(&key(path));
+        } else {
+            self.names.insert(key(path), name.to_string());
+        }
+    }
+
+    pub fn is_hidden(&self, path: &str) -> bool {
+        self.hidden.contains(&key(path))
+    }
+
+    /// Autorise ou exclut une vidéo de la lecture aléatoire.
+    pub fn set_hidden(&mut self, path: &str, hidden: bool) {
+        if hidden {
+            self.hidden.insert(key(path));
+        } else {
+            self.hidden.remove(&key(path));
+        }
     }
 
     /// Fond à afficher sur un écran donné (`None` : laisser le fond de Windows).
@@ -162,16 +213,6 @@ impl Config {
             }
         }
         self.sync_screens = sync;
-    }
-
-    /// Retire le fond vidéo (tous les écrans, ou un seul) : le fond de Windows revient.
-    pub fn clear_source(&mut self, screen: Option<&str>) {
-        match screen {
-            Some(s) if !self.sync_screens => {
-                self.screen_sources.remove(s);
-            }
-            _ => self.source = None,
-        }
     }
 
     /// Applique un fond : à tous les écrans (`screen = None`) ou à un seul.
@@ -228,8 +269,6 @@ mod tests {
         c.set_source(Some("A"), Source::Video("a.mp4".into()));
         assert_eq!(c.source_for("A"), Some(&Source::Video("a.mp4".into())));
         assert_eq!(c.source_for("B"), Some(&Source::Folder("shared".into())));
-        c.clear_source(Some("B"));
-        assert_eq!(c.source_for("B"), None);
         c.set_sync(true, &screens);
         assert_eq!(c.source_for("A"), Some(&Source::Folder("shared".into())));
     }
@@ -244,6 +283,33 @@ mod tests {
         c.remove_from_library("C:\\Vid");
         assert!(c.library.is_empty());
         assert_eq!(c.source, None);
+    }
+
+    #[test]
+    fn rename_and_hide() {
+        let mut c = Config::default();
+        assert_eq!(c.display_name("C:\\V\\plage.mp4"), "plage.mp4");
+        assert_eq!(file_name("D:/Vidéos/Paysages/"), "Paysages");
+        c.rename("C:\\V\\plage.mp4", "  Coucher de soleil ");
+        assert_eq!(c.display_name("c:\\v\\PLAGE.mp4"), "Coucher de soleil");
+        c.rename("C:\\V\\plage.mp4", "");
+        assert!(c.names.is_empty());
+        c.set_hidden("C:\\V\\a.mp4", true);
+        assert!(c.is_hidden("c:\\v\\A.MP4"));
+        c.set_hidden("C:\\V\\a.mp4", false);
+        assert!(c.hidden.is_empty());
+    }
+
+    #[test]
+    fn library_source_survives_library_changes() {
+        let mut c = Config::default();
+        c.add_to_library("C:\\Vid");
+        c.set_source(None, Source::Library);
+        c.remove_from_library("C:\\Vid");
+        assert_eq!(c.source, Some(Source::Library));
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source, Some(Source::Library));
     }
 
     #[test]

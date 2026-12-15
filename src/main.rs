@@ -2,6 +2,8 @@
 
 mod config;
 mod playlist;
+mod state;
+mod update;
 
 #[cfg(windows)]
 mod app;

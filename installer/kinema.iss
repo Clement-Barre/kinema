@@ -49,6 +49,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\kinema.exe"; Description: "Ouvrir Kinema"; Flags: nowait postinstall skipifsilent
+; Mise à jour lancée depuis Kinema (mode silencieux) : on relance Kinema tout seul.
+Filename: "{app}\kinema.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im kinema.exe"; Flags: runhidden; RunOnceId: "StopKinema"

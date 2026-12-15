@@ -1,6 +1,6 @@
 [package]
 name = "kinema"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Fond d'écran vidéo ultra léger pour Windows, écrit en Rust"
 license = "MIT"
@@ -27,6 +27,7 @@ features = [
   "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_System_Com",
+  "Win32_System_Com_Urlmon",
   "Win32_System_LibraryLoader",
   "Win32_System_Power",
   "Win32_System_Registry",
