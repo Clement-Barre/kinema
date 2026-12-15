@@ -47,9 +47,10 @@ pub fn file_name(path: &str) -> String {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
-/// Clé d'une vidéo dans les réglages : chemin en minuscules (Windows ignore la casse).
+/// Clé d'une vidéo dans les réglages : chemin en minuscules et séparateurs unifiés
+/// (Windows ignore la casse et accepte `/` comme `\`).
 pub fn key(path: &str) -> String {
-    path.to_lowercase()
+    path.to_lowercase().replace('/', "\\")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
