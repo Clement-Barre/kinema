@@ -36,8 +36,8 @@ pub enum Cmd {
     Paused(bool),
     /// Pour chaque écran : le bureau y est entièrement caché par des fenêtres (inutile de décoder).
     Covered(Vec<bool>),
-    /// Affiche au plus 30 images par seconde.
-    LimitFps(bool),
+    /// Images par seconde affichées au plus (0 : cadence de la vidéo).
+    MaxFps(u32),
     Mute(bool),
     Event { index: usize, event: u32 },
     /// Recrée la carte graphique et le lecteur (les fenêtres sont à renvoyer ensuite avec `SetWalls`).
@@ -270,8 +270,8 @@ impl Wall {
 
     /// Dessine dans cet écran l'image `pts` fournie par `engine` (le lecteur de cet écran ou d'un autre).
     /// Renvoie vrai si une image a été affichée.
-    fn present(&mut self, engine: &IMFMediaEngineEx, pts: i64, limit_fps: bool) -> bool {
-        if pts < 0 || pts == self.last_pts || skip_frame(self.last_pts, pts, limit_fps) {
+    fn present(&mut self, engine: &IMFMediaEngineEx, pts: i64, max_fps: u32) -> bool {
+        if pts < 0 || pts == self.last_pts || skip_frame(self.last_pts, pts, max_fps) {
             return false;
         }
         if !self.crop_ready && !self.update_crop(engine) {
@@ -291,13 +291,49 @@ impl Wall {
     }
 }
 
-/// Écart minimal entre deux images affichées quand la limite à 30 images/s est active (30 ms, en 100 ns).
-const MIN_FRAME_GAP: i64 = 300_000;
-
-/// Faut-il sauter cette image pour ne pas dépasser 30 images/s ?
+/// Faut-il sauter cette image pour ne pas dépasser `max_fps` images par seconde (0 : aucune limite) ?
+/// L'écart minimal est 90 % de la durée d'une image, pour tolérer les petites variations.
 /// (Au rebouclage de la vidéo, `pts` repart de zéro : on affiche.)
-pub fn skip_frame(last_pts: i64, pts: i64, limit_fps: bool) -> bool {
-    limit_fps && last_pts >= 0 && pts > last_pts && pts - last_pts < MIN_FRAME_GAP
+pub fn skip_frame(last_pts: i64, pts: i64, max_fps: u32) -> bool {
+    if max_fps == 0 || last_pts < 0 || pts <= last_pts {
+        return false;
+    }
+    pts - last_pts < 10_000_000 / max_fps as i64 * 9 / 10
+}
+
+/// Durée entre deux consultations du lecteur : une image de la vidéo, ou davantage si la limite
+/// d'images par seconde est plus basse (inutile de se réveiller plus souvent).
+pub fn poll_interval(video_frame: Duration, max_fps: u32) -> Duration {
+    let cap = if max_fps == 0 { Duration::ZERO } else { Duration::from_micros(1_000_000 / max_fps as u64) };
+    video_frame.max(cap).clamp(Duration::from_millis(8), Duration::from_millis(100))
+}
+
+/// Attente précise (environ 1 ms) sans changer la finesse de l'horloge de tout le système,
+/// ce qui coûterait de l'énergie. Repli sur `thread::sleep` si la minuterie n'existe pas.
+struct Sleeper(Option<windows::Win32::Foundation::HANDLE>);
+
+impl Sleeper {
+    fn new() -> Self {
+        use windows::Win32::System::Threading::{CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS};
+        let h = unsafe {
+            CreateWaitableTimerExW(None, windows::core::PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        };
+        Self(h.ok())
+    }
+
+    fn sleep(&self, d: Duration) {
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
+        if let Some(h) = self.0 {
+            let due = -((d.as_nanos() / 100) as i64); // négatif : durée relative, en 100 ns
+            unsafe {
+                if SetWaitableTimer(h, &due, 0, None, None, false).is_ok() {
+                    WaitForSingleObject(h, d.as_millis() as u32 + 50);
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(d);
+    }
 }
 
 /// Pour chaque écran : l'écran précédent dont il peut copier l'image (même vidéo), sinon `None`.
@@ -384,7 +420,7 @@ fn sync_play_state(walls: &mut [Option<Wall>], paused: bool, covered: &[bool]) {
 fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
             sys::log(&format!("Media Foundation indisponible : {e}"));
             return;
         }
@@ -399,22 +435,25 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
     sys::log("lecteur vidéo prêt (Media Foundation + Direct3D 11)");
 
     let mut walls: Vec<Option<Wall>> = Vec::new();
-    let mut output: Option<IDXGIOutput> = None;
-    let (mut paused, mut mute, mut limit_fps) = (false, true, true);
+    let (mut paused, mut mute, mut max_fps) = (false, true, 30u32);
+    let sleeper = Sleeper::new();
+    // Rythme de la vidéo : durée d'une image (estimée), et moment de la dernière image reçue.
+    let mut frame_dt = Duration::from_millis(33);
+    let mut last_new = Instant::now();
+    let mut last_tick_pts: i64 = -1;
     let mut covered: Vec<bool> = Vec::new();
     let mut last_lost_report: Option<Instant> = None;
 
     loop {
         let active = !paused
             && walls.iter().enumerate().any(|(i, w)| w.as_ref().is_some_and(|w| w.has_source) && !is_covered(&covered, i));
-        // En pause : on attend une commande (aucun calcul). En lecture : on suit le rythme de l'écran.
+        // En pause : on attend une commande (aucun calcul). En lecture : on se réveille une fois par image
+        // de la vidéo (ou moins si l'on limite les images par seconde), puis on guette l'image de près.
         let mut cmds: Vec<Cmd> = Vec::new();
         if active {
-            let t = Instant::now();
-            let waited = output.as_ref().is_some_and(|o| unsafe { o.WaitForVBlank() }.is_ok());
-            if !waited || t.elapsed() < Duration::from_millis(2) {
-                std::thread::sleep(Duration::from_millis(8));
-            }
+            let target = poll_interval(frame_dt, max_fps);
+            let wait = target.saturating_sub(last_new.elapsed() + Duration::from_millis(4)).max(Duration::from_millis(2));
+            sleeper.sleep(wait);
         } else {
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(c) => cmds.push(c),
@@ -437,7 +476,6 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                 }
                 Cmd::ResetGpu => {
                     walls.clear();
-                    output = None;
                     match Gpu::new() {
                         Ok(g) => {
                             gpu = g;
@@ -448,15 +486,9 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                 }
                 Cmd::SetWalls(specs) => {
                     walls.clear();
-                    output = None;
                     for (i, spec) in specs.into_iter().enumerate() {
                         match Wall::new(&gpu, spec, i, tx.clone(), mute) {
-                            Ok(w) => {
-                                if output.is_none() {
-                                    output = unsafe { w.swap.GetContainingOutput() }.ok();
-                                }
-                                walls.push(Some(w));
-                            }
+                            Ok(w) => walls.push(Some(w)),
                             Err(e) => {
                                 sys::log(&format!("écran {} : lecteur impossible à créer : {e}", i + 1));
                                 walls.push(None);
@@ -472,7 +504,7 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                 }
                 Cmd::Paused(p) => paused = p,
                 Cmd::Covered(c) => covered = c,
-                Cmd::LimitFps(l) => limit_fps = l,
+                Cmd::MaxFps(f) => max_fps = f,
                 Cmd::Mute(m) => {
                     mute = m;
                     for w in walls.iter().flatten() {
@@ -540,12 +572,18 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
                     (w.engine.clone(), members)
                 };
                 let Ok(pts) = (unsafe { engine.OnVideoStreamTick() }) else { continue };
+                if pts != last_tick_pts {
+                    // Nouvelle image : on en déduit la durée d'une image de la vidéo.
+                    let gap = pts - last_tick_pts;
+                    if last_tick_pts >= 0 && gap > 0 && (40_000..=2_000_000).contains(&gap) {
+                        frame_dt = Duration::from_micros(gap as u64 / 10);
+                    }
+                    last_tick_pts = pts;
+                    last_new = Instant::now();
+                }
                 for m in members {
                     if let Some(w) = walls[m].as_mut() {
-                        if w.present(&engine, pts, limit_fps) && output.is_none() {
-                            // L'écran d'affichage n'est connu qu'après la première image.
-                            output = unsafe { w.swap.GetContainingOutput() }.ok();
-                        }
+                        w.present(&engine, pts, max_fps);
                     }
                 }
             }
@@ -555,7 +593,8 @@ fn thread_main(rx: Receiver<Cmd>, tx: Sender<Cmd>, controller: isize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_crop, engine_should_play, leaders, skip_frame};
+    use super::{cover_crop, engine_should_play, leaders, poll_interval, skip_frame};
+    use std::time::Duration;
 
     fn p(s: &str) -> Option<String> {
         Some(s.to_string())
@@ -584,12 +623,25 @@ mod tests {
     #[test]
     fn fps_limit_skips_close_frames_only() {
         let ms = |n: i64| n * 10_000;
-        assert!(!skip_frame(-1, 0, true), "première image");
-        assert!(skip_frame(0, ms(16), true), "60 images/s : une sur deux");
-        assert!(!skip_frame(0, ms(33), true));
-        assert!(!skip_frame(0, ms(16), false), "limite coupée");
-        assert!(!skip_frame(ms(5000), 0, true), "la vidéo a rebouclé");
-        assert!(!skip_frame(0, ms(41), true), "24 images/s : toutes affichées");
+        assert!(!skip_frame(-1, 0, 30), "première image");
+        assert!(skip_frame(0, ms(16), 30), "60 images/s limitées à 30 : une sur deux");
+        assert!(!skip_frame(0, ms(33), 30));
+        assert!(!skip_frame(0, ms(16), 0), "pas de limite");
+        assert!(!skip_frame(ms(5000), 0, 30), "la vidéo a rebouclé");
+        assert!(!skip_frame(0, ms(41), 30), "24 images/s : toutes affichées");
+        assert!(skip_frame(0, ms(33), 15), "30 images/s limitées à 15");
+        assert!(!skip_frame(0, ms(66), 15));
+    }
+
+    #[test]
+    fn poll_follows_the_video_and_the_cap() {
+        let ms = Duration::from_millis;
+        assert_eq!(poll_interval(ms(16), 0), ms(16), "60 images/s, sans limite");
+        assert_eq!(poll_interval(ms(16), 30), Duration::from_micros(33_333), "60 images/s limitées à 30");
+        assert_eq!(poll_interval(ms(41), 30), ms(41), "24 images/s : une image sur le rythme de la vidéo");
+        assert_eq!(poll_interval(ms(16), 15), Duration::from_micros(66_666));
+        assert_eq!(poll_interval(ms(1), 0), ms(8), "jamais plus de 125 réveils par seconde");
+        assert_eq!(poll_interval(ms(500), 0), ms(100));
     }
 
     #[test]
