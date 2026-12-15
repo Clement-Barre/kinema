@@ -56,6 +56,11 @@ pub fn files_for(source: &Source, cfg: &Config) -> Vec<PathBuf> {
         Source::Video(p) => return vec![PathBuf::from(p)],
         Source::Folder(f) => scan(Path::new(f)),
         Source::Library => library_files(cfg),
+        // Les vidéos de la playlist qui existent encore sur le disque.
+        Source::Playlist(name) => cfg
+            .playlist(name)
+            .map(|p| p.videos.iter().map(PathBuf::from).filter(|f| f.is_file()).collect())
+            .unwrap_or_default(),
     };
     files.into_iter().filter(|f| !cfg.is_hidden(&f.to_string_lossy())).collect()
 }
@@ -166,6 +171,27 @@ mod tests {
         // Une vidéo fixe reste jouée même si elle est exclue de l'aléatoire.
         let a = dir.join("a.mp4").to_string_lossy().to_string();
         assert_eq!(files_for(&Source::Video(a.clone()), &cfg), vec![PathBuf::from(a)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn playlist_plays_only_its_existing_and_visible_videos() {
+        let dir = std::env::temp_dir().join(format!("kinema-pl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.mp4", "b.mp4", "c.mp4"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let p = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let mut cfg = Config::default();
+        cfg.create_playlist("Mix");
+        for v in [p("a.mp4"), p("b.mp4"), p("absente.mp4")] {
+            cfg.add_to_playlist("Mix", &v);
+        }
+        let src = Source::Playlist("Mix".into());
+        assert_eq!(files_for(&src, &cfg).len(), 2, "la vidéo absente du disque est ignorée");
+        cfg.set_hidden(&p("a.mp4"), true);
+        assert_eq!(files_for(&src, &cfg), vec![PathBuf::from(p("b.mp4"))], "l'exclusion s'applique aussi");
+        assert!(files_for(&Source::Playlist("Inconnue".into()), &cfg).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
