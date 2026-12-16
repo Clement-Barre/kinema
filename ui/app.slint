@@ -1,6 +1,8 @@
-// Galerie de Kinema : bibliothèque à gauche, miniatures au centre, réglages sur une seconde page.
+// Galerie de Kinema : bibliothèque à gauche, « à l'écran » et miniatures au centre, réglages à part.
+// Parti pris : une salle de projection. Noirs neutres, un seul accent (celui des interrupteurs),
+// et la couleur vient des vidéos elles-mêmes.
 
-import { ComboBox, Switch, ScrollView, LineEdit } from "std-widgets.slint";
+import { ComboBox, Switch, ScrollView, LineEdit, Palette } from "std-widgets.slint";
 
 export struct LibItem {
     path: string,
@@ -24,45 +26,50 @@ export struct VideoCard {
 }
 
 global Theme {
-    out property <color> bg: #0e0f1a;
-    out property <color> side: #141527;
-    out property <color> card: #1b1d33;
-    out property <color> card-hover: #24274a;
-    out property <color> line: #2a2d4d;
-    out property <color> text: #eceefb;
-    out property <color> muted: #9a9cb8;
-    out property <color> violet: #7c3aed;
-    out property <color> cyan: #06b6d4;
-    out property <brush> accent: @linear-gradient(135deg, #7c3aed 0%, #06b6d4 100%);
-    out property <length> radius: 12px;
+    out property <color> bg: #121214;
+    out property <color> side: #0c0c0e;
+    out property <color> surface: #1b1b1e;
+    out property <color> hover: #242428;
+    out property <color> line: #ffffff14;
+    out property <color> text: #ededef;
+    out property <color> secondary: #a8a8b0;
+    out property <color> muted: #76767e;
+    out property <color> danger: #f08a93;
+    out property <color> accent: Palette.accent-background;
+    out property <length> radius: 10px;
+    out property <duration> quick: 120ms;
 }
 
-component Pill inherits Rectangle {
+component Btn inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <bool> primary: false;
+    in property <bool> danger: false;
     in property <bool> enabled: true;
     callback clicked();
-    height: 36px;
+    property <color> ink: primary ? #121214 : danger ? Theme.danger : Theme.text;
+    height: 32px;
     min-width: row.preferred-width + 28px;
-    border-radius: 18px;
-    background: !enabled ? Theme.card : primary ? Theme.accent : (ta.has-hover ? Theme.card-hover : Theme.card);
+    border-radius: 6px;
+    background: primary ? (ta.pressed ? #c9c9ce : ta.has-hover ? #ffffff : Theme.text)
+        : (ta.pressed ? Theme.surface : ta.has-hover ? #2d2d32 : Theme.hover);
     border-width: primary ? 0 : 1px;
     border-color: Theme.line;
-    opacity: enabled ? 1 : 0.5;
+    opacity: enabled ? 1 : 0.45;
+    animate background { duration: Theme.quick; easing: ease-out; }
     row := HorizontalLayout {
         alignment: center;
-        spacing: 7px;
+        spacing: 8px;
         if root.icon.width > 0: Image {
             source: root.icon;
-            colorize: Theme.text;
-            width: 15px;
-            height: 15px;
-            y: (root.height - 15px) / 2;
+            colorize: root.ink;
+            width: 14px;
+            height: 14px;
+            y: (root.height - 14px) / 2;
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
-            color: Theme.text;
+            color: root.ink;
             font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
@@ -83,12 +90,23 @@ component NavItem inherits Rectangle {
     in property <bool> removable: false;
     callback clicked();
     callback remove();
-    height: 40px;
-    border-radius: 10px;
-    background: selected ? #2b2560 : (ta.has-hover ? #1d1f38 : transparent);
+    height: 34px;
+    border-radius: 6px;
+    background: selected ? Theme.hover : (ta.has-hover || x-ta.has-hover ? Theme.surface : transparent);
+    animate background { duration: Theme.quick; easing: ease-out; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    // Repère de sélection, comme dans les Paramètres de Windows 11.
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: root.selected ? 16px : 0px;
+        y: (root.height - self.height) / 2;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: Theme.quick; easing: ease-out; }
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -96,25 +114,32 @@ component NavItem inherits Rectangle {
         spacing: 10px;
         Image {
             source: root.icon;
-            colorize: selected ? #c4b5fd : Theme.muted;
+            colorize: root.selected ? Theme.text : Theme.secondary;
             width: 16px;
             height: 16px;
             y: (root.height - 16px) / 2;
         }
         Text {
             text: root.text;
-            color: Theme.text;
+            color: root.selected ? Theme.text : Theme.secondary;
             font-size: 13px;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
         }
-        Text { text: root.detail; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+        if !(root.removable && (ta.has-hover || x-ta.has-hover)): Text {
+            text: root.detail;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
         if root.removable && (ta.has-hover || x-ta.has-hover): Rectangle {
             width: 22px;
-            border-radius: 6px;
-            background: x-ta.has-hover ? #3b1f3a : transparent;
-            Image { source: @image-url("icons/close.svg"); colorize: #f0a0b0; width: 12px; height: 12px; }
+            height: 22px;
+            y: (root.height - 22px) / 2;
+            border-radius: 4px;
+            background: x-ta.has-hover ? #ffffff18 : transparent;
+            Image { source: @image-url("icons/close.svg"); colorize: Theme.secondary; width: 12px; height: 12px; }
         }
     }
     x-ta := TouchArea {
@@ -126,17 +151,40 @@ component NavItem inherits Rectangle {
     }
 }
 
+/// Titre d'un groupe de la barre latérale, avec une action « + » facultative.
+component SideTitle inherits Rectangle {
+    in property <string> text;
+    in property <bool> addable: false;
+    callback add();
+    height: 36px;
+    Text {
+        x: 12px;
+        y: parent.height - self.height - 6px;
+        text: root.text;
+        color: Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.addable: Rectangle {
+        x: parent.width - 30px;
+        y: parent.height - 26px;
+        width: 22px;
+        height: 22px;
+        border-radius: 4px;
+        background: at.has-hover ? Theme.hover : transparent;
+        Image { source: @image-url("icons/plus.svg"); colorize: Theme.secondary; width: 13px; height: 13px; }
+        at := TouchArea { mouse-cursor: pointer; clicked => { root.add(); } }
+    }
+}
+
 component IconButton inherits Rectangle {
     in property <image> icon;
-    in property <string> tip;
     callback clicked();
-    width: 30px;
-    height: 30px;
-    border-radius: 15px;
-    background: ta.has-hover ? #2b2560ee : #0e0f1acc;
-    border-width: 1px;
-    border-color: #ffffff30;
-    Image { source: root.icon; colorize: white; width: 15px; height: 15px; }
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: ta.has-hover ? #000000f0 : #000000b0;
+    Image { source: root.icon; colorize: white; width: 14px; height: 14px; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -152,125 +200,171 @@ component Card inherits Rectangle {
     /// Vrai dans une playlist : le bouton retire la vidéo ; sinon il l'ajoute à une playlist.
     in property <bool> in-pl: false;
     property <bool> hover: ta.has-hover || b1.has-hover || b2.has-hover || b3.has-hover;
-    border-radius: Theme.radius;
-    background: hover ? Theme.card-hover : Theme.card;
-    border-width: data.playing ? 3px : 1px;
-    border-color: data.playing ? Theme.cyan : (hover ? #4b4f86 : Theme.line);
-    clip: true;
+    property <length> frame-h: root.width * 9 / 16;
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    VerticalLayout {
-        Rectangle {
-            height: root.width * 9 / 16;
-            background: @linear-gradient(135deg, #2b2560 0%, #123a4a 100%);
-            opacity: data.hidden ? 0.45 : 1;
-            if data.has-thumb: Image {
-                width: parent.width;
-                height: parent.height;
-                source: data.thumb;
-                image-fit: cover;
-            }
-            if !data.has-thumb: Image { source: @image-url("icons/film.svg"); colorize: Theme.muted; width: 34px; height: 34px; }
-            if root.hover && !data.playing: Rectangle {
-                background: #0e0f1a88;
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    Image { source: @image-url("icons/next.svg"); colorize: white; width: 16px; height: 16px; y: (parent.height - 16px) / 2; }
-                    Text { text: "Mettre en fond"; color: white; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-                }
-            }
+    Rectangle {
+        y: 0;
+        height: root.frame-h;
+        border-radius: Theme.radius;
+        background: Theme.surface;
+        clip: true;
+        if root.data.has-thumb: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.data.thumb;
+            image-fit: cover;
+            opacity: root.data.hidden ? 0.35 : 1;
         }
+        if !root.data.has-thumb: Image { source: @image-url("icons/film.svg"); colorize: Theme.muted; width: 28px; height: 28px; }
         Rectangle {
-            height: 38px;
-            Text {
-                x: 12px;
-                width: parent.width - 24px;
-                text: data.name;
-                color: data.hidden ? Theme.muted : Theme.text;
-                font-size: 12px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
+            background: #000000;
+            opacity: root.hover && !root.data.playing ? 0.4 : 0;
+            animate opacity { duration: Theme.quick; easing: ease-out; }
+        }
+        if root.hover && !root.data.playing: Rectangle {
+            width: put.preferred-width + 24px;
+            height: 28px;
+            border-radius: 6px;
+            background: Theme.text;
+            put := Text { text: "Mettre à l'écran"; color: #121214; font-size: 12px; font-weight: 600; }
+        }
+        if root.data.hidden: Rectangle {
+            x: 8px;
+            y: parent.height - 28px;
+            width: hb.preferred-width + 12px;
+            height: 20px;
+            border-radius: 4px;
+            background: #000000b0;
+            hb := Text { text: "Hors aléatoire"; color: Theme.secondary; font-size: 11px; }
         }
     }
-    if data.playing: Rectangle {
-        x: 8px;
-        y: 8px;
-        width: badge.preferred-width + 16px;
-        height: 22px;
-        border-radius: 11px;
-        background: Theme.accent;
-        badge := Text { text: "En cours"; color: white; font-size: 11px; font-weight: 700; }
+    if root.data.playing: Rectangle {
+        y: 0;
+        height: root.frame-h;
+        border-radius: Theme.radius;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
-    if data.hidden: Rectangle {
-        x: 8px;
-        y: root.width * 9 / 16 - 30px;
-        width: hb.preferred-width + 16px;
-        height: 22px;
-        border-radius: 11px;
-        background: #0e0f1add;
-        hb := Text { text: "Exclue de l'aléatoire"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+    Text {
+        x: 2px;
+        y: root.frame-h + 8px;
+        width: parent.width - 4px;
+        text: root.data.playing ? "● " + root.data.name : root.data.name;
+        color: root.data.playing ? Theme.accent : root.data.hidden ? Theme.muted : root.hover ? Theme.text : Theme.secondary;
+        font-size: 12px;
+        overflow: elide;
     }
     // Actions au survol (au-dessus de la zone de clic principale).
     b1 := TouchArea {
-        x: root.width - 76px;
+        x: root.width - 68px;
         y: 8px;
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         if root.hover: IconButton { icon: @image-url("icons/pencil.svg"); clicked => { root.rename(); } }
     }
     b3 := TouchArea {
-        x: root.width - 112px;
+        x: root.width - 100px;
         y: 8px;
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         if root.hover: IconButton {
             icon: root.in-pl ? @image-url("icons/close.svg") : @image-url("icons/playlist-add.svg");
             clicked => { root.playlist-action(); }
         }
     }
     b2 := TouchArea {
-        x: root.width - 40px;
+        x: root.width - 36px;
         y: 8px;
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         if root.hover: IconButton {
-            icon: data.hidden ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+            icon: root.data.hidden ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
             clicked => { root.toggle-hidden(); }
         }
     }
 }
 
-component Section inherits Rectangle {
-    in property <string> title;
-    in property <string> subtitle;
-    background: Theme.card;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: Theme.line;
-    VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-        Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; }
-        if root.subtitle != "": Text { text: root.subtitle; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-        @children
+/// La vidéo à l'écran, encadrée comme un photogramme (perforations : le K du logo).
+component Frame inherits Rectangle {
+    in property <image> thumb;
+    in property <bool> has-thumb;
+    width: 256px;
+    height: 128px;
+    border-radius: 8px;
+    background: #000000;
+    clip: true;
+    for i in 6: Rectangle { x: 4px; y: 7px + i * 20px; width: 6px; height: 12px; border-radius: 1.5px; background: #ffffff30; }
+    for i in 6: Rectangle { x: parent.width - 10px; y: 7px + i * 20px; width: 6px; height: 12px; border-radius: 1.5px; background: #ffffff30; }
+    Rectangle {
+        x: 14px;
+        width: parent.width - 28px;
+        background: Theme.surface;
+        clip: true;
+        if root.has-thumb: Image { width: parent.width; height: parent.height; source: root.thumb; image-fit: cover; }
+        if !root.has-thumb: Image { source: @image-url("icons/film.svg"); colorize: Theme.muted; width: 28px; height: 28px; }
     }
 }
 
-component Row inherits HorizontalLayout {
+/// Une ligne de réglage (libellé à gauche, commande à droite).
+component Setting inherits Rectangle {
     in property <string> label;
     in property <string> hint;
-    spacing: 16px;
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
-        Text { text: root.label; color: Theme.text; font-size: 13px; }
-        if root.hint != "": Text { text: root.hint; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+    background: Theme.surface;
+    border-radius: 8px;
+    min-height: 56px;
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.label; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+            if root.hint != "": Text { text: root.hint; color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
     }
-    @children
+}
+
+component GroupTitle inherits Rectangle {
+    in property <string> text;
+    height: 40px;
+    Text { x: 0; y: parent.height - self.height - 6px; text: root.text; color: Theme.text; font-size: 13px; font-weight: 600; }
+}
+
+component PageTitle inherits Text {
+    color: Theme.text;
+    font-size: 22px;
+    font-weight: 600;
+}
+
+/// Boîte de dialogue : un clic à côté la ferme.
+component Modal inherits Rectangle {
+    callback dismiss();
+    background: #000000a8;
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        width: 420px;
+        height: body.preferred-height;
+        background: Theme.surface;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            @children
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -282,6 +376,8 @@ export component AppWindow inherits Window {
     min-height: 540px;
     background: Theme.bg;
     default-font-family: "Segoe UI";
+    // Fenêtre sombre : les menus et interrupteurs le restent même si Windows est en thème clair.
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     // Bibliothèque et galerie
     in property <[LibItem]> library;
@@ -291,6 +387,10 @@ export component AppWindow inherits Window {
     in property <bool> selected-is-folder;
     in property <string> current-label;
     in property <string> now-playing;
+    in property <image> now-thumb;
+    in property <bool> has-now-thumb;
+    /// Ce qui est ouvert dans la galerie est déjà ce qui passe en aléatoire.
+    in property <bool> showing-this;
     in property <bool> has-source;
     in property <bool> is-random;
     in property <string> random-label;
@@ -304,6 +404,8 @@ export component AppWindow inherits Window {
     in-out property <string> pl-path;
     in-out property <string> pl-text;
     in-out property <string> pl-error;
+    /// Playlist dont on demande la suppression (boîte de dialogue, mode 3).
+    in-out property <int> pl-index;
 
     // Écrans
     in property <[string]> screens;
@@ -358,41 +460,44 @@ export component AppWindow inherits Window {
     callback pl-remove(string);
     callback open-feedback(int);
 
+    /// Fenêtre étroite : cadre plus petit et libellés courts.
+    property <bool> compact: root.width < 1020px;
+
     HorizontalLayout {
+        // La mise en page suit la fenêtre (et non l'inverse) : `compact` peut dépendre de sa largeur.
+        x: 0;
+        y: 0;
         // ---------- Barre latérale ----------
         Rectangle {
-            width: 260px;
+            width: 240px;
             background: Theme.side;
             VerticalLayout {
-                padding: 16px;
-                spacing: 6px;
+                padding: 12px;
+                spacing: 2px;
                 HorizontalLayout {
+                    padding-left: 10px;
+                    padding-bottom: 16px;
+                    padding-top: 4px;
                     spacing: 10px;
-                    padding-bottom: 14px;
-                    Image { source: @image-url("../assets/icon-64.png"); width: 34px; height: 34px; }
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: "Kinema"; color: Theme.text; font-size: 18px; font-weight: 800; }
-                        Text { text: "Fonds d'écran vidéo"; color: Theme.muted; font-size: 11px; }
-                    }
+                    alignment: start;
+                    Image { source: @image-url("../assets/icon-64.png"); width: 24px; height: 24px; }
+                    Text { text: "Kinema"; color: Theme.text; font-size: 15px; font-weight: 600; vertical-alignment: center; }
                 }
-                NavItem { icon: @image-url("icons/grid.svg"); text: "Galerie"; selected: root.page == 0; clicked => { root.page = 0; } }
-                NavItem { icon: @image-url("icons/gear.svg"); text: "Réglages"; selected: root.page == 1; clicked => { root.page = 1; } }
-                NavItem { icon: @image-url("icons/chat.svg"); text: "Retours"; selected: root.page == 2; clicked => { root.page = 2; } }
-
-                Rectangle { height: 14px; }
-                Text { text: "BIBLIOTHÈQUE"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
                 NavItem {
-                    icon: @image-url("icons/star.svg");
-                    text: "Toutes les vidéos";
+                    icon: @image-url("icons/grid.svg");
+                    text: "Galerie";
                     selected: root.page == 0 && root.selected-lib == -1 && root.selected-pl == -1;
                     clicked => { root.page = 0; root.select-lib(-1); }
                 }
+                NavItem { icon: @image-url("icons/gear.svg"); text: "Réglages"; selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: @image-url("icons/chat.svg"); text: "Retours"; selected: root.page == 2; clicked => { root.page = 2; } }
+
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         alignment: start;
-                        spacing: 4px;
+                        spacing: 2px;
+                        SideTitle { text: "Bibliothèque"; }
                         for item[i] in root.library: NavItem {
                             icon: item.is-folder ? @image-url("icons/folder.svg") : @image-url("icons/film.svg");
                             text: item.name;
@@ -403,13 +508,20 @@ export component AppWindow inherits Window {
                             remove => { root.remove-lib(i); }
                         }
                         if root.library.length == 0: Text {
-                            text: "Ajoute un dossier ou une vidéo.";
+                            text: "   Rien pour l'instant";
                             color: Theme.muted;
                             font-size: 12px;
-                            wrap: word-wrap;
                         }
-                        Rectangle { height: 10px; }
-                        Text { text: "PLAYLISTS"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+                        SideTitle {
+                            text: "Playlists";
+                            addable: true;
+                            add => {
+                                root.pl-mode = 1;
+                                root.pl-path = "";
+                                root.pl-text = "";
+                                root.pl-open = true;
+                            }
+                        }
                         for pl[i] in root.playlists: NavItem {
                             icon: @image-url("icons/list.svg");
                             text: pl.name;
@@ -417,30 +529,24 @@ export component AppWindow inherits Window {
                             selected: root.page == 0 && root.selected-pl == i;
                             removable: true;
                             clicked => { root.page = 0; root.select-pl(i); }
-                            remove => { root.delete-pl(i); }
+                            remove => {
+                                root.pl-index = i;
+                                root.pl-mode = 3;
+                                root.pl-open = true;
+                            }
                         }
                         if root.playlists.length == 0: Text {
-                            text: "Regroupe des vidéos d'un même thème pour les lire en aléatoire.";
+                            text: "   Crée un thème avec +";
                             color: Theme.muted;
                             font-size: 12px;
-                            wrap: word-wrap;
                         }
                     }
                 }
                 HorizontalLayout {
+                    padding-top: 8px;
                     spacing: 8px;
-                    Pill { text: "Dossier"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-folder(); } }
-                    Pill { text: "Vidéo"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-video(); } }
-                }
-                Pill {
-                    text: "Nouvelle playlist";
-                    icon: @image-url("icons/list.svg");
-                    clicked => {
-                        root.pl-mode = 1;
-                        root.pl-path = "";
-                        root.pl-text = "";
-                        root.pl-open = true;
-                    }
+                    Btn { text: "Dossier"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-folder(); } }
+                    Btn { text: "Vidéo"; icon: @image-url("icons/plus.svg"); horizontal-stretch: 1; clicked => { root.add-video(); } }
                 }
             }
         }
@@ -451,142 +557,134 @@ export component AppWindow inherits Window {
             min-width: 560px;
             preferred-width: 2000px;
             padding: 24px;
-            spacing: 14px;
-            HorizontalLayout {
-                spacing: 12px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    Text { text: root.gallery-title; color: Theme.text; font-size: 24px; font-weight: 800; overflow: elide; }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 12px;
-                    if root.selected-pl >= 0: Pill {
-                        text: "Renommer";
-                        icon: @image-url("icons/pencil.svg");
-                        clicked => {
-                            root.pl-mode = 2;
-                            root.pl-path = "";
-                            root.pl-text = root.gallery-title;
-                            root.pl-open = true;
-                        }
-                    }
-                    if root.selected-pl >= 0: Pill { text: "Supprimer"; icon: @image-url("icons/close.svg"); clicked => { root.delete-pl(root.selected-pl); } }
-                    if !root.sync-screens: Text { text: "Écran :"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
-                    if !root.sync-screens: ComboBox {
-                        width: 230px;
-                        model: root.screens;
-                        current-index <=> root.screen-index;
-                        selected => { root.screen-changed(self.current-index); }
-                    }
-                }
-            }
+            padding-bottom: 0;
+            spacing: 16px;
             // Mise à jour disponible
             if root.update-version != "": Rectangle {
                 height: 48px;
                 border-radius: Theme.radius;
-                background: Theme.accent;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.accent;
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 8px;
                     spacing: 10px;
-                    Image { source: @image-url("icons/download.svg"); colorize: white; width: 18px; height: 18px; y: (parent.height - 18px) / 2; }
+                    Image { source: @image-url("icons/download.svg"); colorize: Theme.accent; width: 16px; height: 16px; y: (parent.height - 16px) / 2; }
                     Text {
-                        text: root.update-busy ? root.update-status : "Kinema " + root.update-version + " est disponible.";
-                        color: white;
+                        text: root.update-busy ? root.update-status : "Kinema " + root.update-version + " est disponible";
+                        color: Theme.text;
                         font-size: 13px;
-                        font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
+                        overflow: elide;
                     }
                     VerticalLayout {
                         alignment: center;
-                        if !root.update-busy: Rectangle {
-                            height: 32px;
-                            width: il.preferred-width + 28px;
-                            border-radius: 16px;
-                            background: uta.has-hover ? #ffffff40 : #ffffff28;
-                            il := Text { text: "Installer maintenant"; color: white; font-size: 13px; font-weight: 700; }
-                            uta := TouchArea { mouse-cursor: pointer; clicked => { root.install-update(); } }
+                        if !root.update-busy: Btn { text: "Installer"; primary: true; clicked => { root.install-update(); } }
+                    }
+                }
+            }
+            // À l'écran
+            Rectangle {
+                height: 152px;
+                border-radius: 12px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-right: 16px;
+                    spacing: 20px;
+                    Frame { width: root.compact ? 176px : 256px; thumb: root.now-thumb; has-thumb: root.has-now-thumb; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        alignment: center;
+                        spacing: 4px;
+                        Text { text: "À l'écran"; color: root.has-source ? Theme.accent : Theme.muted; font-size: 12px; font-weight: 600; }
+                        Text { text: root.now-playing; color: Theme.text; font-size: 20px; font-weight: 600; overflow: elide; }
+                        Text { text: root.current-label; color: Theme.secondary; font-size: 12px; overflow: elide; }
+                        if root.is-random || !root.sync-screens: HorizontalLayout {
+                            padding-top: 8px;
+                            spacing: 8px;
+                            if root.is-random: Btn { text: "Vidéo suivante"; icon: @image-url("icons/next.svg"); clicked => { root.next-video(); } }
+                            if !root.sync-screens: ComboBox {
+                                min-width: 100px;
+                                max-width: 230px;
+                                model: root.screens;
+                                current-index <=> root.screen-index;
+                                selected => { root.screen-changed(self.current-index); }
+                            }
+                            Rectangle { horizontal-stretch: 1; min-width: 0; }
                         }
                     }
                 }
             }
-            // Bandeau : fond actuel + actions
-            Rectangle {
-                height: 56px;
-                border-radius: Theme.radius;
-                background: #171932;
-                border-width: 1px;
-                border-color: Theme.line;
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 10px;
-                    spacing: 10px;
-                    Rectangle {
-                        width: 10px;
-                        height: 10px;
-                        y: (parent.height - 10px) / 2;
-                        border-radius: 5px;
-                        background: root.has-source ? #22c55e : #64748b;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        spacing: 2px;
-                        Text { text: root.current-label; color: Theme.text; font-size: 13px; overflow: elide; }
-                        if root.now-playing != "": Text {
-                            text: "En cours : " + root.now-playing;
-                            color: #67e8f9;
-                            font-size: 12px;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            if root.random-label != "": Pill { text: root.random-label; icon: @image-url("icons/shuffle.svg"); primary: true; clicked => { root.apply-folder(); } }
-                            if root.is-random: Pill { text: "Suivante"; icon: @image-url("icons/next.svg"); clicked => { root.next-video(); } }
-                        }
+            // Ce qui est ouvert, et ses actions
+            HorizontalLayout {
+                spacing: 8px;
+                height: 32px;
+                PageTitle { text: root.gallery-title; vertical-alignment: center; overflow: elide; }
+                Text { text: root.videos.length; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; min-width: 0; }
+                if root.selected-pl >= 0: Btn {
+                    text: root.compact ? "" : "Renommer";
+                    icon: @image-url("icons/pencil.svg");
+                    clicked => {
+                        root.pl-mode = 2;
+                        root.pl-path = "";
+                        root.pl-text = root.gallery-title;
+                        root.pl-open = true;
                     }
                 }
+                if root.selected-pl >= 0: Btn {
+                    text: "Supprimer";
+                    clicked => {
+                        root.pl-index = root.selected-pl;
+                        root.pl-mode = 3;
+                        root.pl-open = true;
+                    }
+                }
+                if root.showing-this && !root.compact: Text { text: "Passe en aléatoire"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                if root.random-label != "": Btn { text: root.compact ? "Aléatoire" : root.random-label; icon: @image-url("icons/shuffle.svg"); primary: true; clicked => { root.apply-folder(); } }
             }
             // Grille de miniatures
             if root.videos.length == 0: VerticalLayout {
                 vertical-stretch: 1;
-                horizontal-stretch: 1;
                 alignment: center;
-                spacing: 14px;
-                HorizontalLayout {
-                    alignment: center;
-                    Image { source: @image-url("../assets/icon-256.png"); width: 96px; height: 96px; opacity: 0.9; }
+                spacing: 8px;
+                padding-bottom: 24px;
+                Text {
+                    text: root.selected-pl >= 0 ? "Cette playlist est vide" : "Aucune vidéo ici";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
                 }
-                Text { text: root.selected-pl >= 0 ? "Cette playlist est vide" : "Aucune vidéo ici pour l'instant"; color: Theme.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
                 Text {
                     text: root.selected-pl >= 0
-                        ? "Va dans la galerie, survole une miniature et clique sur le bouton liste pour l'ajouter ici."
-                        : "Ajoute un dossier ou une vidéo avec les boutons en bas à gauche.\nFormats : mp4, m4v, mov, wmv, avi, mkv.";
-                    color: Theme.muted;
+                        ? "Ouvre la galerie, survole une vidéo et clique sur le bouton liste"
+                        : "Ajoute un dossier : mp4, m4v, mov, wmv, avi ou mkv";
+                    color: Theme.secondary;
                     font-size: 13px;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
                 if root.selected-pl < 0: HorizontalLayout {
                     alignment: center;
-                    spacing: 10px;
-                    Pill { text: "Ajouter un dossier"; icon: @image-url("icons/plus.svg"); primary: true; clicked => { root.add-folder(); } }
-                    Pill { text: "Ajouter une vidéo"; icon: @image-url("icons/plus.svg"); clicked => { root.add-video(); } }
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Btn { text: "Ajouter un dossier"; icon: @image-url("icons/plus.svg"); primary: true; clicked => { root.add-folder(); } }
+                    Btn { text: "Ajouter une vidéo"; icon: @image-url("icons/plus.svg"); clicked => { root.add-video(); } }
                 }
             }
-            if root.videos.length > 0: grid := Flickable {
+            if root.videos.length > 0: grid := ScrollView {
                 vertical-stretch: 1;
                 property <length> gap: 16px;
-                property <int> cols: max(1, floor((self.width + gap) / (230px + gap)));
-                property <length> card-w: (self.width - (cols - 1) * gap) / cols;
-                property <length> card-h: card-w * 9 / 16 + 38px;
+                // Marge à droite pour la barre de défilement.
+                property <length> inner: self.visible-width - 14px;
+                property <int> cols: max(1, floor((inner + gap) / (220px + gap)));
+                property <length> card-w: (inner - (cols - 1) * gap) / cols;
+                property <length> card-h: card-w * 9 / 16 + 28px;
                 content-height: ceil(root.videos.length / cols) * (card-h + gap) + 8px;
                 for v[i] in root.videos: Card {
                     x: mod(i, grid.cols) * (grid.card-w + grid.gap);
@@ -617,279 +715,251 @@ export component AppWindow inherits Window {
         }
 
         // ---------- Retours ----------
-        if root.page == 2: ScrollView {
+        if root.page == 2: fb := ScrollView {
             horizontal-stretch: 1;
             preferred-width: 2000px;
             VerticalLayout {
                 padding: 24px;
-                spacing: 16px;
                 alignment: start;
-                Text { text: "Retours"; color: Theme.text; font-size: 24px; font-weight: 800; }
-                Text {
-                    text: "Un bug, une idée, une question ? Dis-le-nous : c'est ce qui fait avancer Kinema.";
-                    color: Theme.muted;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                Section {
-                    title: "Signaler un problème";
-                    subtitle: "Décris ce qui s'est passé. Si possible, joins le journal de Kinema (bouton ci-dessous) : il aide beaucoup à comprendre.";
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Pill { text: "Signaler un problème"; icon: @image-url("icons/chat.svg"); primary: true; clicked => { root.open-feedback(0); } }
-                        Pill { text: "Ouvrir le journal"; clicked => { root.open-log(); } }
+                HorizontalLayout {
+                    alignment: start;
+                    VerticalLayout {
+                        width: min(720px, fb.visible-width - 48px);
+                        spacing: 4px;
+                        PageTitle { text: "Retours"; }
+                        Text { text: "Un bug ou une idée ? C'est ce qui fait avancer Kinema"; color: Theme.secondary; font-size: 13px; wrap: word-wrap; }
+                        Rectangle { height: 16px; }
+                        Setting {
+                            label: "Signaler un problème";
+                            hint: "Décris ce qui s'est passé et joins le journal si possible";
+                            Btn { text: "Signaler"; primary: true; clicked => { root.open-feedback(0); } }
+                        }
+                        Setting {
+                            label: "Proposer une idée";
+                            hint: "Même en une phrase";
+                            Btn { text: "Proposer"; clicked => { root.open-feedback(1); } }
+                        }
+                        Setting {
+                            label: "Retours des autres";
+                            hint: "Commente ou ajoute un pouce levé";
+                            Btn { text: "Voir"; clicked => { root.open-feedback(2); } }
+                        }
+                        Setting {
+                            label: "Journal de Kinema";
+                            hint: "Relis-le avant de le joindre : les retours sont publics";
+                            Btn { text: "Ouvrir"; clicked => { root.open-log(); } }
+                        }
+                        Rectangle { height: 8px; }
+                        Text {
+                            text: "Ces boutons ouvrent GitHub dans ton navigateur (compte gratuit nécessaire). Kinema n'envoie rien tout seul : seul le numéro de version est pré-rempli.";
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
-                }
-                Section {
-                    title: "Proposer une idée";
-                    subtitle: "Une fonction qui te manque, un détail à améliorer : écris-le, même en une phrase.";
-                    HorizontalLayout {
-                        alignment: start;
-                        Pill { text: "Proposer une idée"; icon: @image-url("icons/star.svg"); clicked => { root.open-feedback(1); } }
-                    }
-                }
-                Section {
-                    title: "Voir les retours des autres";
-                    subtitle: "Avant d'écrire, regarde si quelqu'un l'a déjà signalé : tu peux ajouter un commentaire ou un pouce levé.";
-                    HorizontalLayout {
-                        alignment: start;
-                        Pill { text: "Voir les retours"; icon: @image-url("icons/list.svg"); clicked => { root.open-feedback(2); } }
-                    }
-                }
-                Text {
-                    text: "Ces boutons ouvrent GitHub dans ton navigateur (un compte GitHub gratuit est nécessaire). Kinema n'envoie rien tout seul : seul le numéro de version est pré-rempli, le reste, c'est toi qui l'écris. Les retours sont publics : pense à relire le journal avant de le joindre.";
-                    color: Theme.muted;
-                    font-size: 11px;
-                    wrap: word-wrap;
                 }
             }
         }
 
         // ---------- Réglages ----------
-        if root.page == 1: ScrollView {
+        if root.page == 1: st := ScrollView {
             horizontal-stretch: 1;
             preferred-width: 2000px;
             VerticalLayout {
                 padding: 24px;
-                spacing: 16px;
                 alignment: start;
-                Text { text: "Réglages"; color: Theme.text; font-size: 24px; font-weight: 800; }
+                HorizontalLayout {
+                    alignment: start;
+                    VerticalLayout {
+                        width: min(720px, st.visible-width - 48px);
+                        spacing: 4px;
+                        PageTitle { text: "Réglages"; }
 
-                Section {
-                    title: "Lecture";
-                    Row {
-                        label: "Changer de vidéo toutes les";
-                        hint: "Pour les dossiers en lecture aléatoire.";
-                        ComboBox {
-                            width: 160px;
-                            model: root.intervals;
-                            current-index <=> root.interval-index;
-                            selected => { root.settings-changed(); }
-                        }
-                    }
-                    Row {
-                        label: "Son des vidéos";
-                        hint: "Coupé par défaut.";
-                        Switch { checked <=> root.sound; toggled => { root.settings-changed(); } }
-                    }
-                }
-
-                Section {
-                    title: "Écrans";
-                    Row {
-                        label: "Même fond sur tous les écrans";
-                        hint: "Désactivé : chaque écran a son propre fond ; choisis l'écran en haut de la galerie.";
-                        Switch { checked <=> root.sync-screens; toggled => { root.sync-changed(self.checked); } }
-                    }
-                }
-
-                Section {
-                    title: "Économies d'énergie";
-                    subtitle: "La vidéo se met en pause toute seule et ne consomme alors presque rien.";
-                    Row {
-                        label: "Une application est en plein écran";
-                        hint: "Jeu, film, présentation.";
-                        Switch { checked <=> root.pause-fullscreen; toggled => { root.settings-changed(); } }
-                    }
-                    Row {
-                        label: "Le PC est sur batterie";
-                        Switch { checked <=> root.pause-battery; toggled => { root.settings-changed(); } }
-                    }
-                    Row {
-                        label: "Le bureau est caché par des fenêtres";
-                        hint: "Sur un écran où une fenêtre ouverte en grand cache tout, la vidéo s'arrête : elle ne se voit pas.";
-                        Switch { checked <=> root.pause-covered; toggled => { root.settings-changed(); } }
-                    }
-                    Row {
-                        label: "Session verrouillée ou écran éteint";
-                        Switch { checked <=> root.pause-locked; toggled => { root.settings-changed(); } }
-                    }
-                    Row {
-                        label: "Images par seconde";
-                        hint: "Moins d'images = moins de travail pour la carte graphique et la batterie. 30 est quasi invisible sur un fond d'écran ; « Cadence de la vidéo » rend les vidéos en 60 images/s à leur fluidité d'origine.";
-                        ComboBox {
-                            width: 200px;
-                            model: ["Cadence de la vidéo", "30 images/s (conseillé)", "15 images/s (économie)"];
-                            current-index <=> root.fps-index;
-                            selected => { root.settings-changed(); }
-                        }
-                    }
-                }
-
-                Section {
-                    title: "Démarrage";
-                    Row {
-                        label: "Lancer Kinema avec Windows";
-                        hint: "Le fond vidéo revient tout seul à chaque démarrage.";
-                        Switch { checked <=> root.autostart; toggled => { root.settings-changed(); } }
-                    }
-                }
-
-                Section {
-                    title: "Mises à jour";
-                    Row {
-                        label: "Version installée : " + root.version;
-                        hint: root.update-status;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: end;
-                            if root.update-version == "": Pill { text: "Vérifier maintenant"; enabled: !root.update-busy; clicked => { root.check-update(); } }
-                            if root.update-version != "": Pill {
-                                text: "Installer Kinema " + root.update-version;
-                                icon: @image-url("icons/download.svg");
-                                primary: true;
-                                enabled: !root.update-busy;
-                                clicked => { root.install-update(); }
+                        GroupTitle { text: "Lecture"; }
+                        Setting {
+                            label: "Changer de vidéo toutes les";
+                            hint: "Pour les dossiers et playlists en aléatoire";
+                            ComboBox {
+                                width: 160px;
+                                model: root.intervals;
+                                current-index <=> root.interval-index;
+                                selected => { root.settings-changed(); }
                             }
                         }
-                    }
-                    Row {
-                        label: "Chercher les mises à jour automatiquement";
-                        hint: "Au démarrage et une fois par jour. Tu es prévenu, rien ne s'installe sans ton clic.";
-                        Switch { checked <=> root.check-updates; toggled => { root.settings-changed(); } }
-                    }
-                }
+                        Setting {
+                            label: "Son des vidéos";
+                            Switch { checked <=> root.sound; toggled => { root.settings-changed(); } }
+                        }
+                        Setting {
+                            label: "Même fond sur tous les écrans";
+                            hint: "Sinon, choisis l'écran dans la galerie";
+                            Switch { checked <=> root.sync-screens; toggled => { root.sync-changed(self.checked); } }
+                        }
 
-                Section {
-                    title: "Dépannage";
-                    Row {
-                        label: "Compatibilité du bureau";
-                        hint: "Si la vidéo ne s'affiche pas derrière les icônes, essaie la méthode 1 puis la 2.";
-                        ComboBox {
-                            width: 200px;
-                            model: ["Automatique", "Méthode 1 (WorkerW)", "Méthode 2 (Progman)"];
-                            current-index <=> root.attach-index;
-                            selected => { root.settings-changed(); }
+                        GroupTitle { text: "Mettre en pause quand"; }
+                        Setting {
+                            label: "Une application est en plein écran";
+                            hint: "Jeu, film, présentation";
+                            Switch { checked <=> root.pause-fullscreen; toggled => { root.settings-changed(); } }
+                        }
+                        Setting {
+                            label: "Le bureau est caché par des fenêtres";
+                            hint: "Écran par écran";
+                            Switch { checked <=> root.pause-covered; toggled => { root.settings-changed(); } }
+                        }
+                        Setting {
+                            label: "Le PC est sur batterie";
+                            Switch { checked <=> root.pause-battery; toggled => { root.settings-changed(); } }
+                        }
+                        Setting {
+                            label: "La session est verrouillée ou l'écran éteint";
+                            Switch { checked <=> root.pause-locked; toggled => { root.settings-changed(); } }
+                        }
+
+                        GroupTitle { text: "Performances"; }
+                        Setting {
+                            label: "Images par seconde";
+                            hint: "Moins d'images, moins de batterie consommée";
+                            ComboBox {
+                                width: 210px;
+                                model: ["Cadence de la vidéo", "30 images/s (conseillé)", "15 images/s (économie)"];
+                                current-index <=> root.fps-index;
+                                selected => { root.settings-changed(); }
+                            }
+                        }
+
+                        GroupTitle { text: "Windows"; }
+                        Setting {
+                            label: "Lancer Kinema avec Windows";
+                            Switch { checked <=> root.autostart; toggled => { root.settings-changed(); } }
+                        }
+                        Setting {
+                            label: "Compatibilité du bureau";
+                            hint: "Si la vidéo ne passe pas derrière les icônes, essaie la méthode 1 puis la 2";
+                            ComboBox {
+                                width: 210px;
+                                model: ["Automatique", "Méthode 1 (WorkerW)", "Méthode 2 (Progman)"];
+                                current-index <=> root.attach-index;
+                                selected => { root.settings-changed(); }
+                            }
+                        }
+
+                        GroupTitle { text: "Mises à jour"; }
+                        Setting {
+                            label: "Kinema " + root.version;
+                            hint: root.update-status;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.update-version == "": Btn { text: "Vérifier"; enabled: !root.update-busy; clicked => { root.check-update(); } }
+                                if root.update-version != "": Btn {
+                                    text: "Installer " + root.update-version;
+                                    primary: true;
+                                    enabled: !root.update-busy;
+                                    clicked => { root.install-update(); }
+                                }
+                            }
+                        }
+                        Setting {
+                            label: "Chercher automatiquement";
+                            hint: "Une fois par jour. Rien ne s'installe sans ton clic";
+                            Switch { checked <=> root.check-updates; toggled => { root.settings-changed(); } }
+                        }
+                        Rectangle { height: 8px; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Btn { text: "Ouvrir le journal"; clicked => { root.open-log(); } }
+                            Text { text: "Licence MIT"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                         }
                     }
-                    Row {
-                        label: "Journal de Kinema";
-                        hint: "Utile pour comprendre un problème.";
-                        Pill { text: "Ouvrir le journal"; clicked => { root.open-log(); } }
-                    }
                 }
-
-                Text { text: "Kinema " + root.version + " · licence MIT"; color: Theme.muted; font-size: 11px; }
             }
         }
     }
 
     // ---------- Fenêtre « Playlist » ----------
-    if root.pl-open: Rectangle {
-        background: #000000a0;
-        TouchArea { }
-        Rectangle {
-            width: 440px;
-            height: pdlg.preferred-height;
-            background: Theme.card;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.line;
-            pdlg := VerticalLayout {
-                padding: 22px;
-                spacing: 12px;
-                Text {
-                    text: root.pl-mode == 0 ? "Ajouter à une playlist" : (root.pl-mode == 1 ? "Nouvelle playlist" : "Renommer la playlist");
-                    color: Theme.text;
-                    font-size: 17px;
-                    font-weight: 800;
+    if root.pl-open: Modal {
+        dismiss => { root.pl-error = ""; root.pl-open = false; }
+        Text {
+            text: root.pl-mode == 0 ? "Ajouter à une playlist"
+                : root.pl-mode == 1 ? "Nouvelle playlist"
+                : root.pl-mode == 2 ? "Renommer la playlist"
+                : "Supprimer cette playlist ?";
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+        }
+        if root.pl-mode == 0 && root.playlists.length > 0: ScrollView {
+            height: min(root.playlists.length * 36px, 180px);
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for pl[i] in root.playlists: NavItem {
+                    icon: @image-url("icons/list.svg");
+                    text: pl.name;
+                    detail: pl.count;
+                    clicked => { root.pl-add(i); }
                 }
-                if root.pl-mode == 0 && root.playlists.length > 0: ScrollView {
-                    height: min(root.playlists.length * 40px, 160px);
-                    VerticalLayout {
-                        spacing: 4px;
-                        for pl[i] in root.playlists: NavItem {
-                            icon: @image-url("icons/list.svg");
-                            text: pl.name;
-                            detail: pl.count;
-                            clicked => { root.pl-add(i); }
-                        }
-                    }
+            }
+        }
+        if root.pl-mode != 2: Text {
+            text: root.pl-mode == 0 ? "Ou crée une playlist avec cette vidéo"
+                : root.pl-mode == 1 ? "Un thème, par exemple Planètes, Jeux ou Nature"
+                : "« " + (root.pl-index < root.playlists.length ? root.playlists[root.pl-index].name : "") + " » sera retirée. Les vidéos restent sur ton PC.";
+            color: Theme.secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        if root.pl-mode != 3: LineEdit {
+            text <=> root.pl-text;
+            placeholder-text: "Nom de la playlist";
+            init => { self.focus(); self.select-all(); }
+            accepted => { root.pl-confirm(); }
+        }
+        if root.pl-error != "": Text { text: root.pl-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Annuler"; clicked => { root.pl-error = ""; root.pl-open = false; } }
+            if root.pl-mode == 3: Btn {
+                text: "Supprimer";
+                danger: true;
+                clicked => {
+                    root.delete-pl(root.pl-index);
+                    root.pl-open = false;
                 }
-                Text {
-                    text: root.pl-mode == 0 ? "Ou crée une nouvelle playlist avec cette vidéo :" : "Donne un nom au thème (ex. Planètes, Jeux, Nature).";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                LineEdit {
-                    text <=> root.pl-text;
-                    placeholder-text: "Nom de la playlist";
-                    init => { self.focus(); self.select-all(); }
-                    accepted => { root.pl-confirm(); }
-                }
-                if root.pl-error != "": Text { text: root.pl-error; color: #f0a0b0; font-size: 12px; wrap: word-wrap; }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    Pill { text: "Annuler"; clicked => { root.pl-error = ""; root.pl-open = false; } }
-                    Pill {
-                        text: root.pl-mode == 2 ? "Enregistrer" : (root.pl-mode == 0 ? "Créer et ajouter" : "Créer");
-                        primary: true;
-                        clicked => { root.pl-confirm(); }
-                    }
-                }
+            }
+            if root.pl-mode != 3: Btn {
+                text: root.pl-mode == 2 ? "Enregistrer" : root.pl-mode == 0 ? "Créer et ajouter" : "Créer";
+                primary: true;
+                clicked => { root.pl-confirm(); }
             }
         }
     }
 
     // ---------- Fenêtre « Renommer » ----------
-    if root.rename-open: Rectangle {
-        background: #000000a0;
-        TouchArea { }
-        Rectangle {
-            width: 440px;
-            height: dlg.preferred-height;
-            background: Theme.card;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.line;
-            dlg := VerticalLayout {
-                padding: 22px;
-                spacing: 12px;
-                Text { text: "Renommer la vidéo"; color: Theme.text; font-size: 17px; font-weight: 800; }
-                Text { text: "Seul le nom affiché dans Kinema change : le fichier garde son nom. Laisse vide pour reprendre le nom du fichier."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                LineEdit {
-                    text <=> root.rename-text;
-                    init => { self.focus(); self.select-all(); }
-                    accepted => {
-                        root.rename-video(root.rename-path, root.rename-text);
-                        root.rename-open = false;
-                    }
-                }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    Pill { text: "Annuler"; clicked => { root.rename-open = false; } }
-                    Pill {
-                        text: "Enregistrer";
-                        primary: true;
-                        clicked => {
-                            root.rename-video(root.rename-path, root.rename-text);
-                            root.rename-open = false;
-                        }
-                    }
+    if root.rename-open: Modal {
+        dismiss => { root.rename-open = false; }
+        Text { text: "Renommer la vidéo"; color: Theme.text; font-size: 16px; font-weight: 600; }
+        Text { text: "Le fichier garde son nom. Laisse vide pour reprendre le nom du fichier."; color: Theme.secondary; font-size: 13px; wrap: word-wrap; }
+        LineEdit {
+            text <=> root.rename-text;
+            init => { self.focus(); self.select-all(); }
+            accepted => {
+                root.rename-video(root.rename-path, root.rename-text);
+                root.rename-open = false;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Annuler"; clicked => { root.rename-open = false; } }
+            Btn {
+                text: "Enregistrer";
+                primary: true;
+                clicked => {
+                    root.rename-video(root.rename-path, root.rename-text);
+                    root.rename-open = false;
                 }
             }
         }

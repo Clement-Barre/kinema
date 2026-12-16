@@ -65,6 +65,28 @@ pub fn file_name(path: &str) -> String {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
+/// Titre lisible tiré d'un nom de fichier : « arceus-pokemon.3840x2160.mp4 » donne « Arceus pokemon ».
+/// L'extension, puis la résolution et les signatures de sites en fin de nom sont retirées.
+pub fn pretty_name(path: &str) -> String {
+    let file = file_name(path);
+    let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
+    let mut words: Vec<&str> = stem.split(|c: char| matches!(c, '-' | '_' | '.') || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
+    let noise = |w: &str| {
+        let w = w.to_ascii_lowercase();
+        let size = w.split_once('x').is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok());
+        size || matches!(w.as_str(), "4k" | "1080p" | "1440p" | "2160p" | "uhd" | "hd" | "live" | "wallpaper" | "moewalls" | "com")
+    };
+    while words.last().is_some_and(|w| noise(w)) {
+        words.pop();
+    }
+    let title = words.join(" ");
+    let mut chars = title.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => file,
+    }
+}
+
 /// Clé d'une vidéo dans les réglages : chemin en minuscules et séparateurs unifiés
 /// (Windows ignore la casse et accepte `/` comme `\`).
 pub fn key(path: &str) -> String {
@@ -207,15 +229,15 @@ impl Config {
         self.screen_sources.retain(|_, s| !uses(s));
     }
 
-    /// Nom à afficher pour une vidéo : celui choisi dans Kinema, sinon le nom du fichier.
+    /// Nom à afficher pour une vidéo : celui choisi dans Kinema, sinon tiré du nom du fichier.
     pub fn display_name(&self, path: &str) -> String {
-        self.names.get(&key(path)).cloned().unwrap_or_else(|| file_name(path))
+        self.names.get(&key(path)).cloned().unwrap_or_else(|| pretty_name(path))
     }
 
     /// Renomme une vidéo dans Kinema (nom vide : on revient au nom du fichier).
     pub fn rename(&mut self, path: &str, name: &str) {
         let name = name.trim();
-        if name.is_empty() {
+        if name.is_empty() || name == pretty_name(path) {
             self.names.remove(&key(path));
         } else {
             self.names.insert(key(path), name.to_string());
@@ -301,6 +323,22 @@ impl Config {
     /// Fond à afficher sur un écran donné (`None` : laisser le fond de Windows).
     pub fn source_for(&self, screen: &str) -> Option<&Source> {
         if self.sync_screens { self.source.as_ref() } else { self.screen_sources.get(screen) }
+    }
+
+    /// Peut-on passer de ces réglages à `new` en changeant seulement les vidéos, sans recréer les
+    /// fenêtres de fond ? Oui si le mode d'accroche et les écrans qui ont un fond sont les mêmes.
+    /// Renvoie alors, pour chaque écran de `screens`, si son fond a changé.
+    pub fn changed_screens(&self, new: &Config, screens: &[String]) -> Option<Vec<bool>> {
+        if self.attach_mode != new.attach_mode {
+            return None;
+        }
+        let changed = screens
+            .iter()
+            .map(|s| new.source_for(s).is_some().then(|| self.source_for(s) != new.source_for(s)))
+            .collect::<Option<Vec<bool>>>()?;
+        // En mode « même fond », les écrans restent ensemble : si l'un change, tous changent.
+        let together = new.sync_screens && changed.contains(&true);
+        Some(changed.into_iter().map(|c| c || together).collect())
     }
 
     /// Passe du mode « même fond partout » au mode « un fond par écran » (ou l'inverse).
@@ -389,7 +427,7 @@ mod tests {
     #[test]
     fn rename_and_hide() {
         let mut c = Config::default();
-        assert_eq!(c.display_name("C:\\V\\plage.mp4"), "plage.mp4");
+        assert_eq!(c.display_name("C:\\V\\plage.mp4"), "Plage");
         assert_eq!(file_name("D:/Vidéos/Paysages/"), "Paysages");
         c.rename("C:\\V\\plage.mp4", "  Coucher de soleil ");
         assert_eq!(c.display_name("c:\\v\\PLAGE.mp4"), "Coucher de soleil");
@@ -489,6 +527,48 @@ mod tests {
         c.migrate();
         assert_eq!(c.max_fps, 15);
         assert!(!serde_json::to_string(&c).unwrap().contains("limit_fps"));
+    }
+
+    #[test]
+    fn switching_videos_keeps_the_windows_when_screens_stay_the_same() {
+        let screens = ["A".to_string(), "B".to_string()];
+        let video = |p: &str| Source::Video(p.into());
+        let mut old = Config::default();
+        old.set_source(None, video("1.mp4"));
+        let mut new = old.clone();
+        assert_eq!(old.changed_screens(&new, &screens), Some(vec![false, false]));
+        new.set_source(None, video("2.mp4"));
+        assert_eq!(old.changed_screens(&new, &screens), Some(vec![true, true]));
+        // Un fond par écran : seul l'écran modifié change.
+        new = old.clone();
+        new.set_sync(false, &screens);
+        let split = new.clone();
+        new.set_source(Some("B"), video("2.mp4"));
+        assert_eq!(split.changed_screens(&new, &screens), Some(vec![false, true]));
+        // Un écran perd son fond, ou le mode d'accroche change : il faut recréer les fenêtres.
+        assert_eq!(old.changed_screens(&Config::default(), &screens), None);
+        new = old.clone();
+        new.attach_mode = AttachMode::Progman;
+        assert_eq!(old.changed_screens(&new, &screens), None);
+    }
+
+    #[test]
+    fn file_names_become_readable_titles() {
+        for (file, title) in [
+            ("arceus-pokemon.3840x2160.mp4", "Arceus pokemon"),
+            ("flea-caravan-hollow-knight-silksong-moewalls-com.mp4", "Flea caravan hollow knight silksong"),
+            ("celeste-summit-ending-live-wallpaper.mp4", "Celeste summit ending"),
+            ("swimming_with_whales_4K.webm.mp4", "Swimming with whales 4K webm"),
+            ("éclipse - 1080p.mov", "Éclipse"),
+            ("live and let die.mkv", "Live and let die"),
+            ("1920x1080.mp4", "1920x1080.mp4"),
+        ] {
+            assert_eq!(pretty_name(&format!("C:\\V\\{file}")), title, "{file}");
+        }
+        // Valider la boîte « Renommer » sans rien changer ne fige pas le nom.
+        let mut c = Config::default();
+        c.rename("a-b.mp4", "A b");
+        assert!(c.names.is_empty());
     }
 
     #[test]
