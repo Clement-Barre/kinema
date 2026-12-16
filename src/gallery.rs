@@ -119,6 +119,10 @@ impl State {
         (i >= 0).then(|| self.cfg.library.get(i as usize).cloned()).flatten()
     }
 
+    fn random_source(&self, ui: &AppWindow) -> Option<Source> {
+        playlist::random_source(&self.cfg, self.selected_playlist(ui).as_deref(), self.selected_path(ui).as_deref())
+    }
+
     fn refresh_videos(&mut self, ui: &AppWindow) {
         let selected = self.selected_path(ui);
         let playlist = self.selected_playlist(ui);
@@ -201,13 +205,7 @@ impl State {
         });
 
         // Bouton « lecture aléatoire » : pour le dossier choisi ou toute la bibliothèque, sauf s'il tourne déjà.
-        let candidate = match (self.selected_playlist(ui), self.selected_path(ui)) {
-            (Some(n), _) => Some(Source::Playlist(n)),
-            (None, Some(p)) if Path::new(&p).is_dir() => Some(Source::Folder(p)),
-            (None, Some(_)) => None,
-            (None, None) if !self.cfg.library.is_empty() => Some(Source::Library),
-            (None, None) => None,
-        };
+        let candidate = self.random_source(ui);
         ui.set_random_label(match &candidate {
             Some(c) if src == Some(c) => "".into(),
             Some(Source::Playlist(_)) => "Lecture aléatoire de cette playlist".into(),
@@ -529,11 +527,7 @@ pub fn run() {
     });
     ui.on_apply_folder(|| {
         with_state(|st, ui| {
-            let source = match st.selected_path(ui) {
-                Some(p) if Path::new(&p).is_dir() => Source::Folder(p),
-                Some(_) => return,
-                None => Source::Library,
-            };
+            let Some(source) = st.random_source(ui) else { return };
             let target = st.target(ui);
             st.cfg.set_source(target.as_deref(), source);
             st.save();
