@@ -65,6 +65,16 @@ pub fn files_for(source: &Source, cfg: &Config) -> Vec<PathBuf> {
     files.into_iter().filter(|f| !cfg.is_hidden(&f.to_string_lossy())).collect()
 }
 
+/// Ce que lance le bouton « Lecture aléatoire » selon ce qui est ouvert dans la galerie :
+/// une playlist, une entrée de la bibliothèque (seul un dossier se mélange) ou « toutes les vidéos ».
+pub fn random_source(cfg: &Config, playlist: Option<&str>, entry: Option<&str>) -> Option<Source> {
+    match (playlist, entry) {
+        (Some(name), _) => cfg.playlist(name).filter(|p| !p.videos.is_empty()).map(|p| Source::Playlist(p.name.clone())),
+        (None, Some(path)) => Path::new(path).is_dir().then(|| Source::Folder(path.to_string())),
+        (None, None) => (!cfg.library.is_empty()).then_some(Source::Library),
+    }
+}
+
 /// Tirage au sort « en sac » : chaque vidéo passe une fois avant que le cycle recommence,
 /// et la dernière jouée n'est jamais rejouée juste après le mélange suivant.
 #[derive(Default)]
@@ -193,6 +203,22 @@ mod tests {
         assert_eq!(files_for(&src, &cfg), vec![PathBuf::from(p("b.mp4"))], "l'exclusion s'applique aussi");
         assert!(files_for(&Source::Playlist("Inconnue".into()), &cfg).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn random_button_targets_what_is_open_in_the_gallery() {
+        let mut cfg = Config::default();
+        assert_eq!(random_source(&cfg, None, None), None, "bibliothèque vide : pas de bouton");
+        let dir = std::env::temp_dir().to_string_lossy().to_string();
+        cfg.add_to_library(&dir);
+        cfg.create_playlist("Mix");
+        assert_eq!(random_source(&cfg, None, None), Some(Source::Library));
+        assert_eq!(random_source(&cfg, None, Some(&dir)), Some(Source::Folder(dir.clone())));
+        assert_eq!(random_source(&cfg, None, Some("une-video.mp4")), None, "une vidéo seule ne se mélange pas");
+        assert_eq!(random_source(&cfg, Some("Mix"), None), None, "playlist vide");
+        cfg.add_to_playlist("Mix", "a.mp4");
+        // Le bug : avec une playlist ouverte, le bouton lançait toute la bibliothèque.
+        assert_eq!(random_source(&cfg, Some("Mix"), None), Some(Source::Playlist("Mix".into())));
     }
 
     #[test]
