@@ -155,8 +155,16 @@ impl App {
 
     /// Choisit et lance la vidéo de chaque écran. `only_random` : rotation (les vidéos fixes ne bougent pas).
     fn play(&mut self, only_random: bool) {
+        self.play_screens(only_random, &[]);
+    }
+
+    /// Comme `play`, mais sans toucher aux écrans marqués `false` dans `only` (vide : tous les écrans).
+    fn play_screens(&mut self, only_random: bool, only: &[bool]) {
         let mut sync_pick: Option<String> = None;
         for i in 0..self.walls.len() {
+            if only.get(i) == Some(&false) {
+                continue;
+            }
             let screen = self.walls[i].monitor.name.clone();
             let Some(src) = self.cfg.source_for(&screen).cloned() else { continue };
             let path = match &src {
@@ -273,21 +281,29 @@ impl App {
     /// La galerie a changé les réglages.
     fn reload(&mut self) {
         let new = Config::load(&self.cfg_path);
-        let display_changed = new.sync_screens != self.cfg.sync_screens
-            || new.source != self.cfg.source
-            || new.screen_sources != self.cfg.screen_sources
-            || new.attach_mode != self.cfg.attach_mode;
+        // Écrans qui ont un fond dans les nouveaux réglages : s'ils ont déjà chacun leur fenêtre,
+        // on change seulement les vidéos (aucun flash noir).
+        let names: Vec<String> = self.walls.iter().map(|w| w.monitor.name.clone()).collect();
+        let same_windows = sys::monitors().iter().filter(|m| new.source_for(&m.name).is_some()).map(|m| &m.name).eq(names.iter());
+        let changed = self.cfg.changed_screens(&new, &names).filter(|_| same_windows);
         let interval_changed = new.interval_minutes != self.cfg.interval_minutes;
         let mute_changed = new.mute != self.cfg.mute;
         let fps_changed = new.max_fps != self.cfg.max_fps;
         self.cfg = new;
         sys::log("réglages rechargés");
-        if display_changed {
-            self.errors_in_a_row = 0;
-            self.rebuild();
-            self.restart_rotation();
-        } else if interval_changed {
-            self.restart_rotation();
+        match changed {
+            None => {
+                self.errors_in_a_row = 0;
+                self.rebuild();
+                self.restart_rotation();
+            }
+            Some(changed) if changed.contains(&true) => {
+                self.errors_in_a_row = 0;
+                self.play_screens(false, &changed);
+                self.restart_rotation();
+            }
+            Some(_) if interval_changed => self.restart_rotation(),
+            Some(_) => {}
         }
         if mute_changed {
             self.renderer.send(Cmd::Mute(self.cfg.mute));

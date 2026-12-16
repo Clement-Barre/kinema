@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, QUNS_BUSY,
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHCreateItemFromParsingName, SHQueryUserNotificationState,
-    SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY, ShellExecuteW,
+    SIGDN_FILESYSPATH, SIIGBF_THUMBNAILONLY, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, PostMessageW, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SW_SHOWNORMAL,
@@ -289,7 +289,7 @@ pub fn thumbnail(path: &str, size: i32) -> Option<(Vec<u8>, u32, u32)> {
         let p = wide(path);
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(p.as_ptr()), None).ok()?;
         let bmp = factory
-            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY)
+            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY)
             .ok()?;
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, ..Default::default() },

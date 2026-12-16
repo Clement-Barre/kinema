@@ -295,6 +295,7 @@ impl State {
         }
         self.save();
         self.refresh_library(ui);
+        ui.set_selected_pl(-1);
         if let Some(i) = self.cfg.library.iter().position(|p| *p == path) {
             ui.set_selected_lib(i as i32);
         }
@@ -321,7 +322,7 @@ fn start_thumbnail_worker(generation: Arc<AtomicU64>) -> Sender<(u64, String)> {
             if batch != generation.load(Ordering::SeqCst) {
                 continue; // liste changée entre-temps
             }
-            let Some((px, w, h)) = sys::thumbnail(&path, 360) else { continue };
+            let Some((px, w, h)) = sys::thumbnail(&path, 480) else { continue };
             let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h);
             let _ = slint::invoke_from_event_loop(move || {
                 with_state(|st, _ui| {
@@ -461,9 +462,11 @@ pub fn run() {
     ui.on_delete_pl(|i| {
         with_state(|st, ui| {
             let Some(name) = st.cfg.playlists.get(i as usize).map(|p| p.name.clone()) else { return };
+            let open = st.selected_playlist(ui).filter(|n| *n != name);
             st.cfg.delete_playlist(&name);
             st.save();
-            ui.set_selected_pl(-1);
+            let index = open.and_then(|n| st.cfg.playlists.iter().position(|p| p.name == n));
+            ui.set_selected_pl(index.map_or(-1, |i| i as i32));
             st.refresh_playlists(ui);
             st.refresh_videos(ui);
         })

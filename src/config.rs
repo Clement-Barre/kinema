@@ -303,6 +303,22 @@ impl Config {
         if self.sync_screens { self.source.as_ref() } else { self.screen_sources.get(screen) }
     }
 
+    /// Peut-on passer de ces réglages à `new` en changeant seulement les vidéos, sans recréer les
+    /// fenêtres de fond ? Oui si le mode d'accroche et les écrans qui ont un fond sont les mêmes.
+    /// Renvoie alors, pour chaque écran de `screens`, si son fond a changé.
+    pub fn changed_screens(&self, new: &Config, screens: &[String]) -> Option<Vec<bool>> {
+        if self.attach_mode != new.attach_mode {
+            return None;
+        }
+        let changed = screens
+            .iter()
+            .map(|s| new.source_for(s).is_some().then(|| self.source_for(s) != new.source_for(s)))
+            .collect::<Option<Vec<bool>>>()?;
+        // En mode « même fond », les écrans restent ensemble : si l'un change, tous changent.
+        let together = new.sync_screens && changed.contains(&true);
+        Some(changed.into_iter().map(|c| c || together).collect())
+    }
+
     /// Passe du mode « même fond partout » au mode « un fond par écran » (ou l'inverse).
     /// En séparant les écrans, chacun garde le fond commun comme point de départ.
     pub fn set_sync(&mut self, sync: bool, screens: &[String]) {
@@ -489,6 +505,29 @@ mod tests {
         c.migrate();
         assert_eq!(c.max_fps, 15);
         assert!(!serde_json::to_string(&c).unwrap().contains("limit_fps"));
+    }
+
+    #[test]
+    fn switching_videos_keeps_the_windows_when_screens_stay_the_same() {
+        let screens = ["A".to_string(), "B".to_string()];
+        let video = |p: &str| Source::Video(p.into());
+        let mut old = Config::default();
+        old.set_source(None, video("1.mp4"));
+        let mut new = old.clone();
+        assert_eq!(old.changed_screens(&new, &screens), Some(vec![false, false]));
+        new.set_source(None, video("2.mp4"));
+        assert_eq!(old.changed_screens(&new, &screens), Some(vec![true, true]));
+        // Un fond par écran : seul l'écran modifié change.
+        new = old.clone();
+        new.set_sync(false, &screens);
+        let split = new.clone();
+        new.set_source(Some("B"), video("2.mp4"));
+        assert_eq!(split.changed_screens(&new, &screens), Some(vec![false, true]));
+        // Un écran perd son fond, ou le mode d'accroche change : il faut recréer les fenêtres.
+        assert_eq!(old.changed_screens(&Config::default(), &screens), None);
+        new = old.clone();
+        new.attach_mode = AttachMode::Progman;
+        assert_eq!(old.changed_screens(&new, &screens), None);
     }
 
     #[test]
