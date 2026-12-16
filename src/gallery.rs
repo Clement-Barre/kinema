@@ -38,12 +38,18 @@ struct State {
     play_state: PlayState,
     state_mtime: Option<std::time::SystemTime>,
     update: Option<Available>,
+    /// Vidéo montrée dans le cadre « À l'écran ».
+    now_path: Option<String>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
     static UI: RefCell<Option<slint::Weak<AppWindow>>> = const { RefCell::new(None) };
 }
+
+#[cfg(test)]
+#[path = "snapshot.rs"]
+mod snapshot;
 
 fn file_name(p: &str) -> String {
     config::file_name(p)
@@ -171,11 +177,11 @@ impl State {
     }
 
     /// Bandeau « fond actuel » et contour bleu sur la vidéo qui passe.
-    fn refresh_status(&self, ui: &AppWindow) {
+    fn refresh_status(&mut self, ui: &AppWindow) {
         let target = self.target(ui);
         let where_ = match &target {
             None if self.monitors.len() > 1 => "Tous les écrans".to_string(),
-            None => "Fond".to_string(),
+            None => "Ton écran".to_string(),
             Some(_) => format!("Écran {}", ui.get_screen_index() + 1),
         };
         let src = match &target {
@@ -189,8 +195,8 @@ impl State {
         };
         let every = interval_label(self.cfg.interval_minutes);
         let mut label = match src {
-            None => format!("{where_} · aucune vidéo : clique sur une miniature pour la mettre en fond."),
-            Some(Source::Video(p)) => format!("{where_} · « {} » en boucle", self.cfg.display_name(p)),
+            None => format!("{where_} · clique sur une vidéo pour la mettre à l'écran"),
+            Some(Source::Video(_)) => format!("{where_} · en boucle"),
             Some(Source::Folder(f)) => format!("{where_} · dossier « {} » en aléatoire, toutes les {every}", file_name(f)),
             Some(Source::Library) => format!("{where_} · toutes les vidéos en aléatoire, toutes les {every}"),
             Some(Source::Playlist(n)) => format!("{where_} · playlist « {n} » en aléatoire, toutes les {every}"),
@@ -199,23 +205,34 @@ impl State {
         if self.play_state.paused && src.is_some() {
             label.push_str(" · en pause");
         }
-        ui.set_now_playing(match (&now, src) {
-            (Some(n), Some(_)) => self.cfg.display_name(n).into(),
-            _ => "".into(),
+        // Cadre « À l'écran » : une vidéo fixe est connue tout de suite, sans attendre le moteur.
+        let now_path = match src {
+            None => None,
+            Some(Source::Video(p)) => Some(p.clone()),
+            Some(_) => now.clone(),
+        };
+        ui.set_now_playing(match (&now_path, src) {
+            (Some(n), _) => self.cfg.display_name(n).into(),
+            (None, Some(_)) => "Démarrage…".into(),
+            (None, None) => "Aucun fond pour l'instant".into(),
         });
 
-        // Bouton « lecture aléatoire » : pour le dossier choisi ou toute la bibliothèque, sauf s'il tourne déjà.
+        // Bouton « aléatoire » : pour ce qui est ouvert dans la galerie, sauf si ça passe déjà.
         let candidate = self.random_source(ui);
+        let showing = candidate.is_some() && src == candidate.as_ref();
+        ui.set_showing_this(showing);
         ui.set_random_label(match &candidate {
-            Some(c) if src == Some(c) => "".into(),
-            Some(Source::Playlist(_)) => "Lecture aléatoire de cette playlist".into(),
-            Some(Source::Folder(_)) => "Lecture aléatoire de ce dossier".into(),
-            Some(_) => "Lecture aléatoire de toutes les vidéos".into(),
+            _ if showing => "".into(),
+            Some(Source::Playlist(_)) => "Lire la playlist en aléatoire".into(),
+            Some(Source::Folder(_)) => "Lire le dossier en aléatoire".into(),
+            Some(_) => "Tout lire en aléatoire".into(),
             None => "".into(),
         });
         ui.set_current_label(label.into());
         ui.set_has_source(src.is_some());
         ui.set_is_random(random);
+        self.now_path = now_path;
+        self.show_now_thumb(ui);
         let now = now.map(|n| config::key(&n)).unwrap_or_default();
         for i in 0..self.videos.row_count() {
             if let Some(mut c) = self.videos.row_data(i) {
@@ -229,6 +246,16 @@ impl State {
                     self.videos.set_row_data(i, c);
                 }
             }
+        }
+    }
+
+    /// Miniature du cadre « À l'écran » (demandée au fil des miniatures si elle manque).
+    fn show_now_thumb(&self, ui: &AppWindow) {
+        let thumb = self.now_path.as_ref().and_then(|p| self.thumbs.get(p));
+        ui.set_has_now_thumb(thumb.is_some());
+        ui.set_now_thumb(thumb.cloned().unwrap_or_default());
+        if let (Some(p), None) = (&self.now_path, thumb) {
+            let _ = self.thumb_tx.send((self.generation.load(Ordering::SeqCst), p.clone()));
         }
     }
 
@@ -325,9 +352,12 @@ fn start_thumbnail_worker(generation: Arc<AtomicU64>) -> Sender<(u64, String)> {
             let Some((px, w, h)) = sys::thumbnail(&path, 480) else { continue };
             let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h);
             let _ = slint::invoke_from_event_loop(move || {
-                with_state(|st, _ui| {
+                with_state(|st, ui| {
                     let img = Image::from_rgba8(buf);
                     st.thumbs.insert(path.clone(), img.clone());
+                    if st.now_path.as_deref() == Some(path.as_str()) {
+                        st.show_now_thumb(ui);
+                    }
                     for i in 0..st.videos.row_count() {
                         if let Some(mut c) = st.videos.row_data(i) {
                             if c.path.as_str() == path {
@@ -395,6 +425,7 @@ pub fn run() {
         play_state: PlayState::default(),
         state_mtime: None,
         update: None,
+        now_path: None,
     }));
     STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
     UI.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
