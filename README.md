@@ -33,9 +33,9 @@ Quitter Kinema rend ton fond d'écran Windows habituel.
 
 ### Lecture aléatoire
 
-Choisis un dossier, ou **Toutes les vidéos**, comme source. Kinema change de vidéo à l'intervalle réglé (de 1 minute à 2 heures) et ne rejoue une vidéo qu'après être passé par toutes les autres. Le bouton **Suivante** (galerie ou icône) change tout de suite.
+Choisis un dossier, ou **Toutes les vidéos**, comme source. Kinema change de vidéo à l'intervalle réglé (de 1 minute à 2 heures) et ne rejoue une vidéo qu'après être passé par toutes les autres. **Vidéo suivante** (galerie ou icône) change tout de suite.
 
-La vidéo en cours est entourée de bleu dans la galerie, avec le badge « En cours ».
+En haut de la galerie, **À l'écran** montre la vidéo en cours ; sa miniature est aussi entourée de bleu. Les titres sont tirés des noms de fichiers (« arceus-pokemon.3840x2160.mp4 » devient « Arceus pokemon ») tant que tu ne les renommes pas.
 
 ### Gérer ses vidéos
 
@@ -48,9 +48,9 @@ Au survol d'une miniature :
 
 Une playlist regroupe des vidéos d'un même thème (Planètes, Jeux, Nature…) pour les lire en aléatoire.
 
-1. Clique sur **Nouvelle playlist** en bas à gauche et donne-lui un nom.
+1. Clique sur le **+** à côté de « Playlists » dans la colonne de gauche et donne-lui un nom.
 2. Dans la galerie, survole une miniature et clique sur le bouton **liste avec un +** pour l'ajouter à une playlist (tu peux aussi en créer une à ce moment-là). Une vidéo peut être dans plusieurs playlists.
-3. Ouvre la playlist dans la colonne de gauche, puis clique sur **Lecture aléatoire de cette playlist**.
+3. Ouvre la playlist dans la colonne de gauche, puis clique sur **Lire la playlist en aléatoire**.
 
 Dans une playlist, le bouton de chaque miniature retire la vidéo de la playlist (le fichier n'est jamais touché). **Renommer** et **Supprimer** sont en haut de la galerie. Une vidéo exclue de l'aléatoire (œil) reste ignorée dans les playlists, et une vidéo déplacée ou supprimée sur le disque est simplement sautée.
 
@@ -62,11 +62,11 @@ Dans une playlist, le bouton de chaque miniature retire la vidéo de la playlist
 - **Son** : muet par défaut, activable.
 - **Démarrage** : lancement avec Windows.
 - **Mises à jour** : voir ci-dessous.
-- **Dépannage** : bouton pour ouvrir le journal.
+- **Compatibilité du bureau** et bouton pour ouvrir le journal.
 
 ## Mises à jour
 
-Kinema cherche une nouvelle version une fois par jour, en silence, à partir de 9 h (ou dès que possible si le PC était éteint). Quand il en trouve une, une bulle près de l'horloge et un bandeau dans la galerie te le disent : clique sur **Installer maintenant**, Kinema se ferme, se met à jour et revient tout seul. **Réglages > Mises à jour** permet de vérifier à la main ou de couper la recherche automatique.
+Kinema cherche une nouvelle version une fois par jour, en silence, à partir de 9 h (ou dès que possible si le PC était éteint). Quand il en trouve une, une bulle près de l'horloge et un bandeau dans la galerie te le disent : clique sur **Installer**, Kinema se ferme, se met à jour et revient tout seul. **Réglages > Mises à jour** permet de vérifier à la main ou de couper la recherche automatique.
 
 ## Désinstaller
 
@@ -83,7 +83,7 @@ Tu peux aussi ouvrir directement une [issue](https://github.com/Clement-Barre/ki
 
 | Symptôme | Piste |
 |---|---|
-| Écran noir ou fond qui ne démarre pas | Vérifie que la vidéo est en H.264 ou H.265. Ouvre le journal (Réglages > Dépannage > Ouvrir le journal) : le message d'erreur y est. |
+| Écran noir ou fond qui ne démarre pas | Vérifie que la vidéo est en H.264 ou H.265. Ouvre le journal (Réglages > Ouvrir le journal, en bas) : le message d'erreur y est. |
 | La vidéo s'est arrêtée toute seule | Une pause automatique est active (plein écran, batterie, verrouillage, bureau caché par des fenêtres). Regarde les réglages de pause. |
 | Windows bloque l'installeur | Normal, le fichier n'est pas signé : *Informations complémentaires > Exécuter quand même*. |
 | La recherche de mise à jour échoue | Vérifie ta connexion. Sinon, télécharge l'installeur sur la page Releases et lance-le par-dessus. |
@@ -107,6 +107,12 @@ cargo build --release
 ```
 
 L'exécutable est dans `target\release\kinema.exe`. Pour tester, quitte d'abord un Kinema déjà installé.
+
+Pour vérifier l'interface sans ouvrir de fenêtre, ce test dessine chaque écran de la galerie en image (format PPM) dans le dossier indiqué :
+
+```powershell
+$env:KINEMA_SNAPSHOTS="C:\temp"; cargo test ui_snapshots -- --ignored
+```
 
 ## Contribuer
 
