@@ -3,8 +3,6 @@ name: Nettoyage des branches
 # Supprime les branches claude/* déjà fusionnées dans main (par exemple poussées
 # sans passer par une PR). Les PR fusionnées sont déjà nettoyées par GitHub.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

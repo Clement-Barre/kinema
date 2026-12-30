@@ -1,9 +1,8 @@
 name: Build
 
+# Lancement à la main seulement : les versions sont publiées depuis le PC du mainteneur
+# (scripts/publier-local.ps1).
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -41,7 +40,7 @@ jobs:
 
       # Release automatique sur main : dès que la version du Cargo.toml n'a pas encore de release.
       - name: Release
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

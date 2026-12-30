@@ -116,13 +116,19 @@ $env:KINEMA_SNAPSHOTS="C:\temp"; cargo test ui_snapshots -- --ignored
 
 ## Contribuer
 
-Les contributions sont bienvenues. Ouvre une *issue* pour discuter d'un changement, puis une *pull request* depuis une branche. GitHub Actions lance les tests et compile sur Windows ; la PR doit être au vert pour être fusionnée.
+Les contributions sont bienvenues. Ouvre une *issue* pour discuter d'un changement, puis une *pull request* depuis une branche. Avant de fusionner, lance les tests et la compilation (`cargo test`, `cargo build --release`).
 
 ### Publier une version (mainteneur)
 
 1. Monter `version` dans `Cargo.toml`.
 2. Écrire les notes dans `docs/notes/vX.Y.Z.md`.
-3. Fusionner dans `main` : la CI fabrique l'installeur (Inno Setup, `installer/kinema.iss`) et crée la release dès que cette version n'existe pas encore. Les branches fusionnées sont supprimées automatiquement.
+3. Fusionner dans `main`, puis, depuis `main` à jour :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\publier-local.ps1 -Publier
+```
+
+Le script teste, compile, fabrique l'installeur (Inno Setup, `installer/kinema.iss`) et crée la release sur GitHub. Sans `-Publier`, il s'arrête après l'installeur, dans `dist\`. Les workflows GitHub Actions restent disponibles en lancement manuel.
 
 ## Licence
 
