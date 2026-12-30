@@ -4,7 +4,7 @@
 use crate::config::AttachMode;
 use crate::render::WallSpec;
 use crate::sys::{self, Monitor};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, MapWindowPoints};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -78,6 +78,21 @@ fn desktop_parent(mode: AttachMode) -> Option<HWND> {
     }
 }
 
+/// Remet `hwnd` (fenêtre enfant ou non) exactement sur `rect`, en coordonnées écran.
+/// Renvoie vrai si elle n'y était pas et qu'elle a été déplacée.
+fn align(hwnd: HWND, rect: &RECT) -> bool {
+    unsafe {
+        let mut now = RECT::default();
+        if GetWindowRect(hwnd, &mut now).is_err() || now == *rect {
+            return false;
+        }
+        let mut pt = [POINT { x: rect.left, y: rect.top }];
+        MapWindowPoints(None, Some(GetAncestor(hwnd, GA_PARENT)), &mut pt);
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        SetWindowPos(hwnd, None, pt[0].x, pt[0].y, width, height, SWP_NOACTIVATE | SWP_NOZORDER).is_ok()
+    }
+}
+
 pub struct Wallpaper {
     pub monitor: Monitor,
     hwnd: HWND,
@@ -139,6 +154,14 @@ impl Wallpaper {
         }
     }
 
+    /// Le bureau Windows peut bouger après que le fond a été placé (écrans déplacés dans les
+    /// paramètres) et l'emporter avec lui : on vérifie de temps en temps qu'il est bien sur son écran.
+    pub fn realign(&self) {
+        if align(self.hwnd, &self.monitor.rect) {
+            sys::log(&format!("écran {} : fond replacé sur l'écran", self.monitor.name));
+        }
+    }
+
     pub fn spec(&self) -> WallSpec {
         WallSpec {
             hwnd: self.hwnd.0 as isize,
@@ -153,5 +176,38 @@ impl Drop for Wallpaper {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(style: WINDOW_STYLE, parent: Option<HWND>, r: (i32, i32, i32, i32)) -> HWND {
+        unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), style, r.0, r.1, r.2, r.3, parent, None, None, None).unwrap() }
+    }
+
+    fn rect_of(h: HWND) -> RECT {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h, &mut r).unwrap() };
+        r
+    }
+
+    /// Écrans déplacés dans Windows : le bureau bouge après que le fond a été placé et l'emporte.
+    #[test]
+    fn wallpaper_returns_to_its_screen_after_the_desktop_moves() {
+        // Fenêtres jamais affichées. Le « bureau » couvre d'abord l'écran à partir de (0, 0).
+        let desktop = window(WS_POPUP, None, (0, 0, 800, 600));
+        let wall = window(WS_CHILD, Some(desktop), (0, 0, 320, 200));
+        let screen = RECT { left: 0, top: 0, right: 320, bottom: 200 };
+        assert_eq!(rect_of(wall), screen);
+        assert!(!align(wall, &screen), "déjà en place : rien à faire");
+
+        unsafe { SetWindowPos(desktop, None, 0, -240, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap() };
+        assert_eq!(rect_of(wall).top, -240, "le bug : le fond a suivi le bureau");
+
+        assert!(align(wall, &screen));
+        assert_eq!(rect_of(wall), screen);
+        unsafe { DestroyWindow(desktop).unwrap() };
     }
 }

@@ -393,7 +393,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         app.errors_in_a_row = 0;
                         app.play(true);
                     }
-                    TIMER_STATE => app.apply_pause(),
+                    TIMER_STATE => {
+                        for w in &app.walls {
+                            w.realign();
+                        }
+                        app.apply_pause();
+                    }
                     TIMER_UPDATE => {
                         // Une minute après le démarrage, puis toutes les 10 minutes : la recherche
                         // elle-même n'a lieu qu'une fois par jour (voir `check_update_if_due`).
